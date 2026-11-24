@@ -275,8 +275,9 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 type ingestResult struct {
-	Status string `json:"status"`       // accepted, duplicate, ok
-	ID     int64  `json:"id,omitempty"` // the stored event
+	Status string `json:"status"`           // accepted, duplicate, ok
+	ID     int64  `json:"id,omitempty"`     // the stored event
+	CallID int64  `json:"callId,omitempty"` // the dispatch call it opened
 }
 
 // ingestHeaders reads the three signature headers. ok is false if any is
@@ -389,10 +390,30 @@ func ingestEventsHandler(w http.ResponseWriter, r *http.Request) {
 	if len(ip) > 64 {
 		ip = ip[:64]
 	}
-	result, err := db.Exec(`INSERT INTO game_events
-			(server_id, event_id, type, occurred_at, received_at, payload_sha256, payload, source_ip)
-			VALUES (?, ?, ?, ?, UTC_TIMESTAMP(), ?, ?, ?)`,
-		serverID, e.EventID, e.Type, occurred.Format("2006-01-02 15:04:05"), payloadHash, string(payload), ip)
+	// The event and the dispatch call it opens are stored together or not
+	// at all, so an event never exists without its call, or the other way.
+	var id, callID int64
+	err = func() error {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		result, err := tx.Exec(`INSERT INTO game_events
+				(server_id, event_id, type, occurred_at, received_at, payload_sha256, payload, source_ip)
+				VALUES (?, ?, ?, ?, UTC_TIMESTAMP(), ?, ?, ?)`,
+			serverID, e.EventID, e.Type, occurred.Format("2006-01-02 15:04:05"), payloadHash, string(payload), ip)
+		if err != nil {
+			return err
+		}
+		if id, err = result.LastInsertId(); err != nil {
+			return err
+		}
+		if callID, err = createCall(tx, serverID, callFromEvent(e, id), gameServerActor); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}()
 	if err != nil {
 		if !isDuplicateKeyError(err) {
 			serverError(w, err)
@@ -414,9 +435,9 @@ func ingestEventsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, _ := result.LastInsertId()
 	cache.Invalidate(serverID, "game_events")
-	writeJSON(w, http.StatusCreated, ingestResult{Status: "accepted", ID: id})
+	invalidateDispatch(serverID)
+	writeJSON(w, http.StatusCreated, ingestResult{Status: "accepted", ID: id, CallID: callID})
 }
 
 // jsonErrorText turns a decoding error into a short message that names the

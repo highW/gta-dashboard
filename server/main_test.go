@@ -52,6 +52,7 @@ func setupTestDB(t *testing.T) {
 	supervisorKey = "test-supervisor-key"
 	prosecutorKey = "test-prosecutor-key"
 	judgeKey = "test-judge-key"
+	dispatcherKey = "test-dispatcher-key"
 	bootstrapAdminDiscordID = ""
 	frontendURL = "http://localhost:5173"
 	cookieSecure = false
@@ -69,7 +70,7 @@ func resetTestTables(t *testing.T, dsn string) {
 	}
 	defer conn.Close()
 	// children first, so foreign keys don't block the drops
-	if _, err := conn.Exec(`DROP TABLE IF EXISTS game_events, audit_log, warrants, arrests, players, memberships, users, servers`); err != nil {
+	if _, err := conn.Exec(`DROP TABLE IF EXISTS call_log, units, calls, game_events, audit_log, warrants, arrests, players, memberships, users, servers`); err != nil {
 		t.Fatalf("reset test tables: %v", err)
 	}
 }
@@ -499,10 +500,42 @@ func TestRolePermissions(t *testing.T) {
 
 	keys := map[string]string{
 		"none": "", "viewer": viewerKey, "police": policeKey, "supervisor": supervisorKey,
-		"prosecutor": prosecutorKey, "judge": judgeKey, "admin": adminKey,
+		"prosecutor": prosecutorKey, "judge": judgeKey, "dispatcher": dispatcherKey, "admin": adminKey,
 	}
-	roleOrder := []string{"none", "viewer", "police", "supervisor", "prosecutor", "judge", "admin"}
-	everyone := []string{"viewer", "police", "supervisor", "prosecutor", "judge", "admin"}
+	roleOrder := []string{"none", "viewer", "police", "supervisor", "prosecutor", "judge", "dispatcher", "admin"}
+	everyone := []string{"viewer", "police", "supervisor", "prosecutor", "judge", "dispatcher", "admin"}
+	dispatchers := []string{"supervisor", "dispatcher", "admin"}
+
+	// A fresh call and unit for each attempt, so one role's action doesn't
+	// change what the next role finds.
+	freshCall := func() int64 {
+		res, err := db.Exec(`INSERT INTO calls (server_id, source, nature, priority, status, summary, created_at, updated_at)
+			VALUES (1, 'manual', 'other', 3, 'pending', 'perm test', UTC_TIMESTAMP(), UTC_TIMESTAMP())`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _ := res.LastInsertId()
+		return id
+	}
+	unitSeq := 0
+	freshUnit := func() int64 {
+		unitSeq++
+		res, err := db.Exec(`INSERT INTO units (server_id, callsign, status, created_at, updated_at)
+			VALUES (1, ?, 'available', UTC_TIMESTAMP(), UTC_TIMESTAMP())`, fmt.Sprintf("PERM-%d", unitSeq))
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _ := res.LastInsertId()
+		return id
+	}
+	dispatchReq := func(method, path string, body any, key string, values ...int64) *http.Request {
+		req := newReq(method, path, body, key)
+		names := []string{"id", "unitId"}
+		for i, v := range values {
+			req.SetPathValue(names[i], fmt.Sprint(v))
+		}
+		return req
+	}
 
 	// A fresh warrant request / arrest for each attempt, so one role's
 	// action doesn't change what the next role finds.
@@ -547,6 +580,46 @@ func TestRolePermissions(t *testing.T) {
 		}},
 		{"read stats", everyone, func(k string) int {
 			return call(requireAuth(statsHandler), newReq("GET", "/api/stats", nil, k))
+		}},
+		{"read calls", everyone, func(k string) int {
+			return call(requireAuth(callsHandler), newReq("GET", "/api/calls", nil, k))
+		}},
+		{"read a call", everyone, func(k string) int {
+			return call(requireAuth(callByIDHandler), dispatchReq("GET", "/api/calls/x", nil, k, freshCall()))
+		}},
+		{"read units", everyone, func(k string) int {
+			return call(requireAuth(unitsHandler), newReq("GET", "/api/units", nil, k))
+		}},
+		{"create a call", dispatchers, func(k string) int {
+			return call(requireAuth(callsHandler), newReq("POST", "/api/calls",
+				map[string]any{"nature": "traffic_stop", "summary": "perm"}, k))
+		}},
+		{"change a call", dispatchers, func(k string) int {
+			return call(requireAuth(callByIDHandler), dispatchReq("PATCH", "/api/calls/x",
+				map[string]any{"version": 1, "priority": 1}, k, freshCall()))
+		}},
+		{"assign a unit", dispatchers, func(k string) int {
+			return call(requireAuth(callUnitsHandler), dispatchReq("POST", "/api/calls/x/units",
+				map[string]any{"unitId": freshUnit()}, k, freshCall()))
+		}},
+		{"remove a unit", dispatchers, func(k string) int {
+			c, u := freshCall(), freshUnit()
+			db.Exec(`UPDATE units SET status = 'dispatched', current_call_id = ? WHERE id = ?`, c, u)
+			db.Exec(`UPDATE calls SET status = 'dispatched' WHERE id = ?`, c)
+			return call(requireAuth(callUnitByIDHandler), dispatchReq("DELETE", "/api/calls/x/units/y", nil, k, c, u))
+		}},
+		{"add a note", []string{"police", "supervisor", "dispatcher", "admin"}, func(k string) int {
+			return call(requireAuth(callNotesHandler), dispatchReq("POST", "/api/calls/x/notes",
+				map[string]any{"text": "perm note"}, k, freshCall()))
+		}},
+		{"create a unit", dispatchers, func(k string) int {
+			unitSeq++
+			return call(requireAuth(unitsHandler), newReq("POST", "/api/units",
+				map[string]any{"callsign": fmt.Sprintf("NEW-%d", unitSeq)}, k))
+		}},
+		{"set a unit's status", dispatchers, func(k string) int {
+			return call(requireAuth(unitByIDHandler), dispatchReq("PATCH", "/api/units/x",
+				map[string]any{"status": "busy"}, k, freshUnit()))
 		}},
 		{"read game events", everyone, func(k string) int {
 			return call(requireAuth(gameEventsHandler), newReq("GET", "/api/game-events", nil, k))
@@ -624,7 +697,7 @@ func TestRolePermissions(t *testing.T) {
 // including with an empty or arbitrary header.
 func TestUnsetKeysDisableRole(t *testing.T) {
 	adminKey, viewerKey, policeKey, judgeKey = "", "", "", ""
-	supervisorKey, prosecutorKey = "", ""
+	supervisorKey, prosecutorKey, dispatcherKey = "", "", ""
 
 	for _, key := range []string{"", "anything", "test-police-key"} {
 		if got := getRole(newReq("GET", "/api/players", nil, key)); got != roleNone {

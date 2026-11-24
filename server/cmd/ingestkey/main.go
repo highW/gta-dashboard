@@ -4,6 +4,11 @@
 //
 //	go run ./cmd/ingestkey -server 1           print server 1's current key
 //	go run ./cmd/ingestkey -server 1 -rotate   give server 1 a new key; the old one stops working at once
+//	go run ./cmd/ingestkey -server 1 -version 1   no database needed (Docker Compose)
+//
+// Under Docker Compose the database isn't reachable from your PC, so use
+// -version with the server's key version (1 until the key is rotated). See it
+// with: docker compose exec mysql mysql -uroot -p -e "SELECT id, ingest_key_version FROM dashboard.servers"
 //
 // The key is never stored: the API derives it from INGEST_MASTER_KEY and the
 // server's key version. This tool does the same calculation, so it needs the
@@ -29,6 +34,7 @@ import (
 func main() {
 	serverID := flag.Int("server", 0, "the dashboard's id for the game server (servers.id)")
 	rotate := flag.Bool("rotate", false, "issue a new key and cancel the old one")
+	keyVersion := flag.Int("version", 0, "the server's key version; skips the database (for Docker Compose)")
 	flag.Parse()
 	log.SetFlags(0)
 
@@ -41,6 +47,15 @@ func main() {
 	if len(master) < ingestsig.MinMasterKeyLength {
 		log.Fatalf("INGEST_MASTER_KEY must be set in server/.env and be at least %d characters (openssl rand -hex 32)", ingestsig.MinMasterKeyLength)
 	}
+	if *keyVersion > 0 {
+		if *rotate {
+			log.Fatal("-rotate needs the database; without it, bump servers.ingest_key_version by hand and use -version with the new number")
+		}
+		fmt.Fprintf(os.Stderr, "server %d, key version %d (not checked against the database)\n", *serverID, *keyVersion)
+		fmt.Println(ingestsig.DeriveKey(master, *serverID, *keyVersion))
+		return
+	}
+
 	dsn := os.Getenv("MYSQL_DSN")
 	if dsn == "" {
 		log.Fatal("MYSQL_DSN is not set in server/.env")

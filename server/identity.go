@@ -47,6 +47,8 @@ func roleFromName(name string) role {
 		return roleJudge
 	case "prosecutor":
 		return roleProsecutor
+	case "dispatcher":
+		return roleDispatcher
 	case "supervisor":
 		return roleSupervisor
 	case "police":

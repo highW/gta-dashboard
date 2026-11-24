@@ -9,6 +9,7 @@ const ROLE_OPTIONS = [
   { value: "police", label: "Police" },
   { value: "supervisor", label: "Supervisor" },
   { value: "prosecutor", label: "Prosecutor" },
+  { value: "dispatcher", label: "Dispatcher" },
   { value: "judge", label: "Judge" },
   { value: "admin", label: "Admin" },
 ];

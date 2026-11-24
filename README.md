@@ -138,9 +138,10 @@ Auto marks to this repository. Use original artwork only.
 
 | Role | Can do |
 |---|---|
-| viewer | read players, arrests, warrants, stats, game events (911 calls, crimes) |
-| police | viewer + log arrests, request warrants |
-| supervisor | police + void a record made in error, read the audit log |
+| viewer | read players, arrests, warrants, stats, game events, the dispatch board |
+| police | viewer + log arrests, request warrants, add notes to calls |
+| supervisor | police + void a record made in error, read the audit log, run dispatch |
+| dispatcher | viewer + run dispatch (calls, units, statuses), add notes to calls |
 | prosecutor | viewer + decide arrests (convicted / released), request warrants |
 | judge | viewer + approve or deny warrant requests, issue and clear warrants |
 | admin | everything, including members and deleting players |
@@ -174,7 +175,12 @@ Existing database? Run `server/migrations/006_game_events.sql` first.
 ```
 go run ./cmd/ingestkey -server 1           # prints server 1's key
 go run ./cmd/ingestkey -server 1 -rotate   # new key; the old one stops working at once
+go run ./cmd/ingestkey -server 1 -version 1   # Docker Compose: no database access needed
 ```
+
+Under Docker Compose the database isn't reachable from your PC, so pass the
+server's key version with `-version` (1 until you rotate). The master key in
+`server/.env` must be the same as in the root `.env`.
 
 The key goes into the game server's config, never into a repository. It is
 not stored anywhere: the API derives it from the master key each time, so a
@@ -234,3 +240,43 @@ go run ./cmd/simulator -server 1 -key <key> -mode attack      # security self-te
 `http://localhost:8000` under Docker Compose. Attack mode sends forged,
 replayed, stale, oversized and malformed requests plus a flood, and checks
 each is refused with the right answer.
+
+## Dispatch
+
+Every `call_911` and `crime_reported` event from the game opens a **call**
+on the dispatch board (the ingest answer includes its `callId`). Dispatchers
+can also open calls by hand. A call moves:
+
+```
+pending ──assign a unit──► dispatched ──► en_route ──► on_scene ──► closed
+   │  ◄──last unit removed──┘                  └──► cancelled (before on scene)
+   └──► closed / cancelled
+```
+
+- **Units** (`1-ADAM-12`) are created by dispatch. A unit is on at most one
+  call, and its status follows the call; off a call it is `available`,
+  `busy` or `off_duty`, and only an available unit can be assigned.
+- **Closing** needs a disposition: `report_taken`, `arrest_made`,
+  `citation_issued`, `no_action`, `unfounded`, `referred` or `other`.
+  Closed and cancelled calls never change again (notes can still be added).
+- **Two dispatchers at once:** a change names the call's `version`; if
+  someone changed the call in between, it is refused with `409` instead of
+  overwriting their change. Reload and try again.
+- **Timeline:** every change is logged on the call with who made it.
+- **Priority:** 1 urgent to 3 routine; from the game, shots fired, robbery,
+  assault and pursuit start at 1.
+
+| Endpoint | Who | What |
+|---|---|---|
+| `GET /api/calls?status=active\|closed\|all\|<status>` | everyone | the board, newest first (`limit`, `before_id`) |
+| `GET /api/calls/{id}` | everyone | one call with its timeline |
+| `POST /api/calls` | dispatch | open a call: `nature`, `summary`, optional `priority`, `callerName`, `location` |
+| `PATCH /api/calls/{id}` | dispatch | `version` plus `status` and/or `priority` (+ `disposition` to close) |
+| `POST /api/calls/{id}/units` | dispatch | `{"unitId": n}` |
+| `DELETE /api/calls/{id}/units/{unitId}` | dispatch | take a unit off |
+| `POST /api/calls/{id}/notes` | police, dispatch | `{"text": "..."}` |
+| `GET /api/units` · `POST /api/units` | everyone · dispatch | list · create `{"callsign": "1-ADAM-12"}` |
+| `PATCH /api/units/{id}` · `DELETE` | dispatch | `available` / `busy` / `off_duty`, or remove (off a call only) |
+
+"dispatch" = dispatcher, supervisor, admin. Existing database? Run
+`server/migrations/007_dispatch.sql` (after 006).

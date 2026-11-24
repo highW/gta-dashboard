@@ -254,6 +254,7 @@ const (
 	roleSupervisor
 	roleProsecutor
 	roleJudge
+	roleDispatcher
 	roleAdmin
 )
 
@@ -278,6 +279,11 @@ const (
 	permAuditRead     permission = "audit.read"
 	permMembersManage permission = "members.manage"
 	permEventsRead    permission = "events.read" // 911 calls and crimes sent by the game server
+	permCallsRead     permission = "calls.read"  // the dispatch board: calls and units
+	permCallsNote     permission = "calls.note"  // add a note to a call's timeline
+	permDispatch      permission = "calls.dispatch"
+	// calls.dispatch: create calls, assign and remove units, change a call's
+	// status and priority, close or cancel it, manage units
 )
 
 var allPermissions = []permission{
@@ -285,10 +291,12 @@ var allPermissions = []permission{
 	permArrestsRead, permArrestsCreate, permArrestsDecide, permArrestsVoid,
 	permWarrantsRead, permWarrantsReq, permWarrantsIssue, permWarrantsDec, permWarrantsClear,
 	permStatsRead, permAuditRead, permMembersManage, permEventsRead,
+	permCallsRead, permCallsNote, permDispatch,
 }
 
 var viewerPermissions = []permission{
 	permPlayersRead, permArrestsRead, permWarrantsRead, permStatsRead, permEventsRead,
+	permCallsRead,
 }
 
 // rolePermissions is the single place that decides what each role may do.
@@ -299,12 +307,14 @@ var viewerPermissions = []permission{
 //	supervisor  + police, voids records made in error, reads the audit log
 //	prosecutor  + decides arrests (convicted / released), requests warrants
 //	judge       + approves or denies warrant requests, issues and clears warrants
+//	dispatcher  + runs dispatch: calls, units, statuses; adds notes
 //	admin       everything, including members and deleting players
 var rolePermissions = map[role][]permission{
 	roleViewer: viewerPermissions,
-	rolePolice: withViewer(permArrestsCreate, permWarrantsReq),
+	rolePolice: withViewer(permArrestsCreate, permWarrantsReq, permCallsNote),
 	roleSupervisor: withViewer(permArrestsCreate, permWarrantsReq,
-		permArrestsVoid, permAuditRead),
+		permArrestsVoid, permAuditRead, permCallsNote, permDispatch),
+	roleDispatcher: withViewer(permCallsNote, permDispatch),
 	roleProsecutor: withViewer(permArrestsDecide, permWarrantsReq),
 	roleJudge:      withViewer(permWarrantsDec, permWarrantsIssue, permWarrantsClear),
 	roleAdmin:      allPermissions,
@@ -325,6 +335,7 @@ var (
 	supervisorKey string
 	prosecutorKey string
 	judgeKey      string
+	dispatcherKey string
 )
 
 func getRole(r *http.Request) role {
@@ -346,6 +357,7 @@ func roleFromKey(key string) role {
 	}{
 		{adminKey, roleAdmin},
 		{judgeKey, roleJudge},
+		{dispatcherKey, roleDispatcher},
 		{prosecutorKey, roleProsecutor},
 		{supervisorKey, roleSupervisor},
 		{policeKey, rolePolice},
@@ -1317,6 +1329,8 @@ func roleName(rl role) string {
 		return "judge"
 	case roleProsecutor:
 		return "prosecutor"
+	case roleDispatcher:
+		return "dispatcher"
 	case roleSupervisor:
 		return "supervisor"
 	case rolePolice:
@@ -1394,10 +1408,12 @@ func main() {
 	supervisorKey = os.Getenv("SUPERVISOR_KEY")
 	prosecutorKey = os.Getenv("PROSECUTOR_KEY")
 	judgeKey = os.Getenv("JUDGE_KEY")
+	dispatcherKey = os.Getenv("DISPATCHER_KEY")
 	for name, key := range map[string]string{
 		"ADMIN_KEY": adminKey, "VIEWER_KEY": viewerKey,
 		"POLICE_KEY": policeKey, "SUPERVISOR_KEY": supervisorKey,
 		"PROSECUTOR_KEY": prosecutorKey, "JUDGE_KEY": judgeKey,
+		"DISPATCHER_KEY": dispatcherKey,
 	} {
 		if key == "" {
 			log.Printf("%s not set: that API-key role is disabled", name)
@@ -1439,6 +1455,13 @@ func main() {
 	// reach withCORS, and the handler itself only answers GET.
 	http.HandleFunc("/api/public/stats", withCORS(rateLimit(publicStatsHandler)))
 	http.HandleFunc("/api/game-events", withCORS(rateLimit(requireAuth(gameEventsHandler))))
+	http.HandleFunc("/api/calls", withCORS(rateLimit(requireAuth(callsHandler))))
+	http.HandleFunc("/api/calls/{id}", withCORS(rateLimit(requireAuth(callByIDHandler))))
+	http.HandleFunc("/api/calls/{id}/units", withCORS(rateLimit(requireAuth(callUnitsHandler))))
+	http.HandleFunc("/api/calls/{id}/units/{unitId}", withCORS(rateLimit(requireAuth(callUnitByIDHandler))))
+	http.HandleFunc("/api/calls/{id}/notes", withCORS(rateLimit(requireAuth(callNotesHandler))))
+	http.HandleFunc("/api/units", withCORS(rateLimit(requireAuth(unitsHandler))))
+	http.HandleFunc("/api/units/{id}", withCORS(rateLimit(requireAuth(unitByIDHandler))))
 	// Game servers, not browsers: no CORS (a web page has no business calling
 	// it), its own rate-limit allowance, and a signature instead of a sign-in.
 	http.HandleFunc("POST /api/ingest/events", rateLimitWith("ingest:", ingestLimits, ingestEventsHandler))
