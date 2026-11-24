@@ -42,9 +42,9 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - run: go vet .
+      - run: go vet ./...
       - run: go build ./...
-      - run: go test -count=1 -v .
+      - run: go test -count=1 -race -v ./...
 
   frontend:
     runs-on: ubuntu-latest
@@ -80,6 +80,7 @@ jobs:
           ADMIN_KEY=$(r)
           VIEWER_KEY=$(r)
           LB_STATUS_KEY=$(r)
+          INGEST_MASTER_KEY=$(r)$(r)
           EOF
       - name: Compose files are valid
         run: |

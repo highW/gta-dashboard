@@ -277,17 +277,18 @@ const (
 	permStatsRead     permission = "stats.read"
 	permAuditRead     permission = "audit.read"
 	permMembersManage permission = "members.manage"
+	permEventsRead    permission = "events.read" // 911 calls and crimes sent by the game server
 )
 
 var allPermissions = []permission{
 	permPlayersRead, permPlayersUpdate, permPlayersDelete,
 	permArrestsRead, permArrestsCreate, permArrestsDecide, permArrestsVoid,
 	permWarrantsRead, permWarrantsReq, permWarrantsIssue, permWarrantsDec, permWarrantsClear,
-	permStatsRead, permAuditRead, permMembersManage,
+	permStatsRead, permAuditRead, permMembersManage, permEventsRead,
 }
 
 var viewerPermissions = []permission{
-	permPlayersRead, permArrestsRead, permWarrantsRead, permStatsRead,
+	permPlayersRead, permArrestsRead, permWarrantsRead, permStatsRead, permEventsRead,
 }
 
 // rolePermissions is the single place that decides what each role may do.
@@ -1406,6 +1407,7 @@ func main() {
 	}
 
 	loadAuthConfig()
+	loadIngestConfig(os.Getenv) // INGEST_MASTER_KEY
 
 	if !discordEnabled() && adminKey == "" && viewerKey == "" && policeKey == "" && judgeKey == "" {
 		log.Fatal("no way to sign in: set at least one API key (ADMIN_KEY, ...) or configure Discord login in server/.env")
@@ -1436,6 +1438,10 @@ func main() {
 	// No method in the pattern: the browser's CORS preflight (OPTIONS) has to
 	// reach withCORS, and the handler itself only answers GET.
 	http.HandleFunc("/api/public/stats", withCORS(rateLimit(publicStatsHandler)))
+	http.HandleFunc("/api/game-events", withCORS(rateLimit(requireAuth(gameEventsHandler))))
+	// Game servers, not browsers: no CORS (a web page has no business calling
+	// it), its own rate-limit allowance, and a signature instead of a sign-in.
+	http.HandleFunc("POST /api/ingest/events", rateLimitWith("ingest:", ingestLimits, ingestEventsHandler))
 	http.HandleFunc("/api/members", withCORS(rateLimit(requireAuth(membersHandler))))
 	http.HandleFunc("/api/members/{id}", withCORS(rateLimit(requireAuth(memberByIDHandler))))
 	http.HandleFunc("GET /api/auth/discord", withCORS(rateLimit(discordStartHandler)))

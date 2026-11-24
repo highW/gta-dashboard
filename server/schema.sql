@@ -1,5 +1,5 @@
 -- schema.sql: full multi-tenant schema for FRESH installs and tests.
--- Existing databases are upgraded with the files in migrations/ (001 to 005);
+-- Existing databases are upgraded with the files in migrations/ (001 to 006);
 -- every statement here is IF NOT EXISTS / INSERT IGNORE, so running it on
 -- an already-migrated database changes nothing.
 --
@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS servers (
   status              VARCHAR(20)  NOT NULL DEFAULT 'pending',
   api_key_hash        CHAR(64)     NULL,
   api_key_created_at  DATETIME     NULL,
+  ingest_key_version  INT          NOT NULL DEFAULT 1,
   last_heartbeat_at   DATETIME     NULL,
   created_at          DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at          DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -119,4 +120,22 @@ CREATE TABLE IF NOT EXISTS memberships (
   KEY idx_memberships_server (server_id),
   CONSTRAINT fk_memberships_user   FOREIGN KEY (user_id)   REFERENCES users(id) ON DELETE CASCADE,
   CONSTRAINT fk_memberships_server FOREIGN KEY (server_id) REFERENCES servers(id)
+) ENGINE=InnoDB;
+
+-- Events sent by game servers to POST /api/ingest/events (see ingest.go).
+-- (server_id, event_id) is unique: a resent event is stored once.
+CREATE TABLE IF NOT EXISTS game_events (
+  id           BIGINT AUTO_INCREMENT PRIMARY KEY,
+  server_id    INT NOT NULL,
+  event_id     VARCHAR(64) NOT NULL,      -- chosen by the game server
+  type         VARCHAR(32) NOT NULL,      -- call_911, crime_reported
+  occurred_at  DATETIME NOT NULL,         -- UTC, as the game server reported it
+  received_at  DATETIME NOT NULL,         -- UTC, when the API accepted it
+  payload_sha256 CHAR(64) NOT NULL,       -- tells a resend from a different event with the same id
+  payload      JSON NOT NULL,             -- the event as validated, not the raw text
+  source_ip    VARCHAR(64) NOT NULL,
+  UNIQUE KEY uq_game_events_server_event (server_id, event_id),
+  KEY idx_game_events_server_id (server_id, id),
+  KEY idx_game_events_server_type (server_id, type, id),
+  CONSTRAINT fk_game_events_server FOREIGN KEY (server_id) REFERENCES servers(id)
 ) ENGINE=InnoDB;

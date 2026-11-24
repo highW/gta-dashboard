@@ -69,7 +69,7 @@ func resetTestTables(t *testing.T, dsn string) {
 	}
 	defer conn.Close()
 	// children first, so foreign keys don't block the drops
-	if _, err := conn.Exec(`DROP TABLE IF EXISTS audit_log, warrants, arrests, players, memberships, users, servers`); err != nil {
+	if _, err := conn.Exec(`DROP TABLE IF EXISTS game_events, audit_log, warrants, arrests, players, memberships, users, servers`); err != nil {
 		t.Fatalf("reset test tables: %v", err)
 	}
 }
@@ -547,6 +547,9 @@ func TestRolePermissions(t *testing.T) {
 		}},
 		{"read stats", everyone, func(k string) int {
 			return call(requireAuth(statsHandler), newReq("GET", "/api/stats", nil, k))
+		}},
+		{"read game events", everyone, func(k string) int {
+			return call(requireAuth(gameEventsHandler), newReq("GET", "/api/game-events", nil, k))
 		}},
 		{"read audit log", []string{"supervisor", "admin"}, func(k string) int {
 			return call(requireAuth(auditLogHandler), newReq("GET", "/api/audit-log", nil, k))

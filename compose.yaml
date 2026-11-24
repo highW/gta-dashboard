@@ -45,6 +45,8 @@ x-api: &api
     BOOTSTRAP_ADMIN_DISCORD_ID: ${BOOTSTRAP_ADMIN_DISCORD_ID:-}
     FRONTEND_URL: ${PUBLIC_URL:-http://localhost:8000}
     COOKIE_SECURE: ${COOKIE_SECURE:-false}
+    # Both instances must have the same value, or keys verify on one only.
+    INGEST_MASTER_KEY: ${INGEST_MASTER_KEY:-}
 
 services:
   mysql:

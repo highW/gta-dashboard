@@ -7,6 +7,7 @@ warrants, an audit trail, and role-based access. Work in progress.
 gta-dashboard/      frontend: React + TypeScript + Vite + Tailwind CSS 3
 server/             backend: Go API (MySQL + Redis)
 server/lb/          small load balancer in front of two API instances
+server/cmd/         tools: ingestkey (game-server keys), simulator (fake game server)
 server/migrations/  SQL change history
 docker/             files used by the containers (MySQL setup, smoke test)
 compose.yaml        the whole stack in containers
@@ -100,7 +101,7 @@ balancer locally and point `VITE_API_URL` straight at one backend.
 
 ```
 cd gta-dashboard && npx tsc --noEmit -p tsconfig.app.json && npm run build
-cd server && go vet . && go test -count=1 .
+cd server && go vet ./... && go test -count=1 ./...
 ```
 
 The Go tests need a MySQL database whose name ends in `_test` (they drop every
@@ -137,7 +138,7 @@ Auto marks to this repository. Use original artwork only.
 
 | Role | Can do |
 |---|---|
-| viewer | read players, arrests, warrants, stats |
+| viewer | read players, arrests, warrants, stats, game events (911 calls, crimes) |
 | police | viewer + log arrests, request warrants |
 | supervisor | police + void a record made in error, read the audit log |
 | prosecutor | viewer + decide arrests (convicted / released), request warrants |
@@ -152,3 +153,84 @@ changes again. Judges and prosecutors work from the **Judicial** page.
 Roles are enforced on the server for every request; hiding a button in the UI
 is only a convenience. People who sign in with Discord get no role until an
 admin grants one on the Members page.
+
+## Game servers: sending events to the dashboard
+
+A game server (FiveM today, GTA 6 later) reports what happens in game to
+`POST /api/ingest/events`: 911 calls, reported crimes, and a heartbeat.
+Dashboard users read them back from `GET /api/game-events`.
+
+**1. Turn it on.** Put a master key in `server/.env` (or the root `.env` for
+Docker Compose), the same on every API instance:
+
+```
+INGEST_MASTER_KEY=<openssl rand -hex 32>
+```
+
+Existing database? Run `server/migrations/006_game_events.sql` first.
+
+**2. Get the server's key** (from the `server` folder):
+
+```
+go run ./cmd/ingestkey -server 1           # prints server 1's key
+go run ./cmd/ingestkey -server 1 -rotate   # new key; the old one stops working at once
+```
+
+The key goes into the game server's config, never into a repository. It is
+not stored anywhere: the API derives it from the master key each time, so a
+database leak doesn't leak keys. Changing `INGEST_MASTER_KEY` changes every
+server's key.
+
+**3. Sign every request.** Three headers:
+
+```
+X-Server-Id: 1
+X-Timestamp: <Unix seconds>
+X-Signature: v1=<hex HMAC-SHA256(key, "<server id>.<timestamp>.<body>")>
+```
+
+Sign the exact bytes you send. The timestamp must be within 5 minutes of the
+API's clock, so keep the game server's clock synced. Full details:
+`server/ingestsig/ingestsig.go`.
+
+**Events** (JSON, one per request, at most 16 KiB, unknown fields refused):
+
+```json
+{ "eventId": "srv1-000123", "type": "call_911",
+  "location": { "x": 215.5, "y": -810.2, "z": 30.7, "street": "Dale Mabry Hwy", "area": "South Tampa" },
+  "caller": { "name": "Maria Lopez", "playerId": 42 },
+  "message": "Shots fired near the gas station" }
+
+{ "eventId": "srv1-000124", "type": "crime_reported",
+  "location": { "x": 1, "y": 2, "z": 3 },
+  "crime": "robbery", "details": "Two suspects, black sedan" }
+
+{ "eventId": "srv1-000125", "type": "heartbeat" }
+```
+
+- `eventId`: 8-64 characters (letters, digits, `. _ : -`), unique per server.
+  Resending the same event is safe: it is stored once and answered
+  `200 {"status":"duplicate"}`. Reusing an id for a different event is `409`.
+- `crime`: `shots_fired`, `robbery`, `assault`, `vehicle_theft`, `burglary`,
+  `pursuit` or `other`.
+- `occurredAt` (optional, RFC 3339): when it happened, up to 24 hours back,
+  for events the game server queued while offline.
+- Text fields refuse control and text-direction characters.
+
+Answers: `201` accepted, `200` duplicate or heartbeat, `400` invalid event,
+`401` bad signature or clock, `403` server not active, `409` eventId reused,
+`413` too big, `429` slow down (see `Retry-After`), `503` ingest is off.
+
+**Test without a game: the simulator.** It signs and sends events exactly
+like a game server would:
+
+```
+go run ./cmd/simulator -server 1 -key <key>                   # realistic calls and crimes until Ctrl+C
+go run ./cmd/simulator -server 1 -key <key> -rate 5 -count 50
+go run ./cmd/simulator -server 1 -key <key> -mode attack      # security self-test, exit code 1 on failure
+```
+
+`-url` defaults to the load balancer (`http://localhost:9000`); use
+`http://localhost:8000` under Docker Compose. Attack mode sends forged,
+replayed, stale, oversized and malformed requests plus a flood, and checks
+each is refused with the right answer.

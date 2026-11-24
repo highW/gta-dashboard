@@ -78,7 +78,7 @@ var limiterSkipRedisUntil atomic.Int64
 
 // allowShared asks the limiter in Redis. ok is false when Redis could not
 // answer; the caller then uses this instance's own limiter.
-func allowShared(bucket string) (wait time.Duration, ok bool) {
+func allowShared(bucket string, l limits) (wait time.Duration, ok bool) {
 	now := time.Now().UnixNano()
 	skipUntil := limiterSkipRedisUntil.Load()
 	if now < skipUntil {
@@ -89,7 +89,7 @@ func allowShared(bucket string) (wait time.Duration, ok bool) {
 	defer cancel()
 	ms, err := rateLimitScript.Run(ctx, cache.client,
 		[]string{cache.prefix + "ratelimit:" + bucket},
-		1000/rateLimitPerSecond, rateLimitBurst).Int64()
+		1000/l.perSecond, l.burst).Int64()
 	if err != nil {
 		if limiterSkipRedisUntil.Swap(now+int64(limiterRetryEvery)) == 0 {
 			log.Printf("rate limiter: Redis is not answering (%v); each API instance limits on its own until it is back", err)
@@ -114,13 +114,13 @@ var (
 	visitorsMu sync.Mutex
 )
 
-func getVisitor(bucket string) *rate.Limiter {
+func getVisitor(bucket string, l limits) *rate.Limiter {
 	visitorsMu.Lock()
 	defer visitorsMu.Unlock()
 
 	v, exists := visitors[bucket]
 	if !exists {
-		limiter := rate.NewLimiter(rateLimitPerSecond, rateLimitBurst)
+		limiter := rate.NewLimiter(rate.Limit(l.perSecond), l.burst)
 		visitors[bucket] = &visitor{limiter: limiter, lastSeen: time.Now()}
 		return limiter
 	}
@@ -157,23 +157,47 @@ func limiterBucket(ip string) string {
 	return prefix.String()
 }
 
+// limits is one allowance: perSecond requests per second on average, with
+// bursts of up to burst. perSecond must divide 1000 (the shared limiter
+// works in whole milliseconds).
+type limits struct {
+	perSecond int
+	burst     int
+}
+
+// The allowance for people using the dashboard.
+var browserLimits = limits{perSecond: rateLimitPerSecond, burst: rateLimitBurst}
+
 // allowRequest reports whether a request from this client may proceed, and
 // if not, how long the client should wait before trying again.
 func allowRequest(ip string) (allowed bool, retryAfter time.Duration) {
-	bucket := limiterBucket(ip)
+	return allowRequestIn("", ip, browserLimits)
+}
 
-	if wait, ok := allowShared(bucket); ok {
+// allowRequestIn is allowRequest for a separate allowance. Each scope (""
+// for the dashboard, "ingest:" for game servers) counts on its own, so a busy
+// game server can't use up the allowance of a dashboard user on the same
+// address, or the other way round.
+func allowRequestIn(scope, ip string, l limits) (allowed bool, retryAfter time.Duration) {
+	bucket := scope + limiterBucket(ip)
+
+	if wait, ok := allowShared(bucket, l); ok {
 		return wait == 0, wait
 	}
-	if getVisitor(bucket).Allow() {
+	if getVisitor(bucket, l).Allow() {
 		return true, 0
 	}
-	return false, time.Second / rateLimitPerSecond
+	return false, time.Second / time.Duration(l.perSecond)
 }
 
 func rateLimit(h http.HandlerFunc) http.HandlerFunc {
+	return rateLimitWith("", browserLimits, h)
+}
+
+// rateLimitWith limits requests per client address within one scope.
+func rateLimitWith(scope string, l limits, h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		allowed, retryAfter := allowRequest(clientIP(r))
+		allowed, retryAfter := allowRequestIn(scope, clientIP(r), l)
 		if !allowed {
 			seconds := int(math.Ceil(retryAfter.Seconds()))
 			if seconds < 1 {
