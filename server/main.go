@@ -1424,6 +1424,7 @@ func main() {
 
 	loadAuthConfig()
 	loadIngestConfig(os.Getenv) // INGEST_MASTER_KEY
+	dispatchHub = newStreamHub(cache.client, cache.prefix)
 
 	if !discordEnabled() && adminKey == "" && viewerKey == "" && policeKey == "" && judgeKey == "" {
 		log.Fatal("no way to sign in: set at least one API key (ADMIN_KEY, ...) or configure Discord login in server/.env")
@@ -1462,6 +1463,7 @@ func main() {
 	http.HandleFunc("/api/calls/{id}/notes", withCORS(rateLimit(requireAuth(callNotesHandler))))
 	http.HandleFunc("/api/units", withCORS(rateLimit(requireAuth(unitsHandler))))
 	http.HandleFunc("/api/units/{id}", withCORS(rateLimit(requireAuth(unitByIDHandler))))
+	http.HandleFunc("/api/stream/dispatch", withCORS(rateLimit(requireAuth(dispatchStreamHandler))))
 	// Game servers, not browsers: no CORS (a web page has no business calling
 	// it), its own rate-limit allowance, and a signature instead of a sign-in.
 	http.HandleFunc("POST /api/ingest/events", rateLimitWith("ingest:", ingestLimits, ingestEventsHandler))

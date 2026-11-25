@@ -1,5 +1,6 @@
 import {
   LayoutDashboard,
+  RadioTower,
   Scale,
   Shield,
   ScrollText,
@@ -40,6 +41,14 @@ export const NAV: NavItem[] = [
     hint: "Players, records, warrants",
     icon: Shield,
     permission: "players.read",
+    group: "main",
+  },
+  {
+    to: "/dispatch",
+    label: "Dispatch",
+    hint: "Live calls and units",
+    icon: RadioTower,
+    permission: "calls.read",
     group: "main",
   },
   {

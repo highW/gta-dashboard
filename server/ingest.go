@@ -436,7 +436,7 @@ func ingestEventsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cache.Invalidate(serverID, "game_events")
-	invalidateDispatch(serverID)
+	notifyDispatch(serverID, dispatchEvent{Type: "call.created", CallID: callID})
 	writeJSON(w, http.StatusCreated, ingestResult{Status: "accepted", ID: id, CallID: callID})
 }
 

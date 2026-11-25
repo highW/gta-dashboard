@@ -17,6 +17,7 @@ import RecordsView from "./components/RecordsView";
 import AuditLogView from "./components/AuditLogView";
 import MembersPage from "./pages/admin/MembersPage";
 import JudicialPage from "./pages/judicial/JudicialPage";
+import DispatchPage from "./pages/dispatch/DispatchPage";
 
 function FullScreenMessage({ children }: { children: React.ReactNode }) {
   return (
@@ -101,6 +102,15 @@ export default function App() {
               <Route path="players" element={<PlayersPage />} />
               <Route path="records" element={<RecordsView />} />
             </Route>
+
+            <Route
+              path="dispatch"
+              element={
+                <RequirePermission permission="calls.read">
+                  <DispatchPage />
+                </RequirePermission>
+              }
+            />
 
             <Route
               path="judicial"

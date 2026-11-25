@@ -196,6 +196,22 @@ func TestDispatch_FullLifecycle(t *testing.T) {
 	if strings.Join(actions, " ") != want {
 		t.Errorf("timeline:\n got  %s\n want %s", strings.Join(actions, " "), want)
 	}
+	// What people read: words, not API codes.
+	details := []string{}
+	for _, e := range got.Log {
+		details = append(details, e.Detail)
+	}
+	for _, line := range []string{
+		"Call created: Robbery, priority 1",
+		"Unit 1-ADAM-12 assigned; status: Pending → Dispatched",
+		"Status: Dispatched → En route",
+		"Priority 1 → 2",
+		"Status: On scene → Closed (arrest made)",
+	} {
+		if !strings.Contains(strings.Join(details, "\n"), line) {
+			t.Errorf("timeline should read %q, got:\n%s", line, strings.Join(details, "\n"))
+		}
+	}
 
 	// Final: no more changes, but a late note is fine.
 	mustCode(t, patchCall(t, c.ID, map[string]any{"version": got.Version, "priority": 3}), http.StatusConflict, "change a closed call")

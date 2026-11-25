@@ -103,6 +103,25 @@ func defaultPriority(nature string) int {
 	return 3
 }
 
+// Words for the timeline, which people read: "Status: En route → On scene",
+// not the codes the API uses.
+var timelineWords = map[string]string{
+	callPending: "Pending", callDispatched: "Dispatched", callEnRoute: "En route", callOnScene: "On scene",
+	callClosed: "Closed", callCancelled: "Cancelled",
+	"call_911": "911 call", "shots_fired": "Shots fired", "robbery": "Robbery", "assault": "Assault",
+	"vehicle_theft": "Vehicle theft", "burglary": "Burglary", "pursuit": "Pursuit", "traffic_stop": "Traffic stop",
+	"suspicious_person": "Suspicious person", "welfare_check": "Welfare check", "other": "Other",
+	"report_taken": "report taken", "arrest_made": "arrest made", "citation_issued": "citation issued",
+	"no_action": "no action needed", "unfounded": "unfounded", "referred": "referred",
+}
+
+func words(code string) string {
+	if w, ok := timelineWords[code]; ok {
+		return w
+	}
+	return strings.ReplaceAll(code, "_", " ")
+}
+
 var callsignPattern = regexp.MustCompile(`^[A-Z0-9]+(-[A-Z0-9]+)*$`)
 
 // ---------------------------------------------------------------------
@@ -307,7 +326,7 @@ func createCall(q querier, serverID int, c newCall, actor string) (int64, error)
 	if err != nil {
 		return 0, err
 	}
-	detail := fmt.Sprintf("Call created: %s, priority %d", c.Nature, c.Priority)
+	detail := fmt.Sprintf("Call created: %s, priority %d", words(c.Nature), c.Priority)
 	if c.Source == "game" {
 		detail += ", from the game"
 	}
@@ -542,7 +561,7 @@ func callsHandler(w http.ResponseWriter, r *http.Request) {
 		}) {
 			return
 		}
-		invalidateDispatch(serverID)
+		notifyDispatch(serverID, dispatchEvent{Type: "call.created", CallID: id})
 		respondCall(w, serverID, id, http.StatusCreated)
 
 	default:
@@ -759,9 +778,9 @@ func callByIDHandler(w http.ResponseWriter, r *http.Request) {
 					}
 					closedAt = "UTC_TIMESTAMP()"
 				}
-				detail := fmt.Sprintf("Status %s → %s", c.Status, newStatus)
+				detail := fmt.Sprintf("Status: %s → %s", words(c.Status), words(newStatus))
 				if closing {
-					detail += " (" + *body.Disposition + ")"
+					detail += " (" + words(*body.Disposition) + ")"
 				}
 				if err := addCallLog(tx, serverID, id, actor, "status", detail); err != nil {
 					return false, err
@@ -778,7 +797,7 @@ func callByIDHandler(w http.ResponseWriter, r *http.Request) {
 		}) {
 			return
 		}
-		invalidateDispatch(serverID)
+		notifyDispatch(serverID, dispatchEvent{Type: "call.updated", CallID: id})
 		respondCall(w, serverID, id, http.StatusOK)
 
 	default:
@@ -864,13 +883,13 @@ func callUnitsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		detail := "Unit " + callsign + " assigned"
 		if newStatus != c.Status {
-			detail += fmt.Sprintf("; status %s → %s", c.Status, newStatus)
+			detail += fmt.Sprintf("; status: %s → %s", words(c.Status), words(newStatus))
 		}
 		return false, addCallLog(tx, serverID, callID, actor, "unit_assigned", detail)
 	}) {
 		return
 	}
-	invalidateDispatch(serverID)
+	notifyDispatch(serverID, dispatchEvent{Type: "call.updated", CallID: callID})
 	respondCall(w, serverID, callID, http.StatusOK)
 }
 
@@ -927,13 +946,13 @@ func callUnitByIDHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		detail := "Unit " + callsign + " removed"
 		if newStatus != c.Status {
-			detail += fmt.Sprintf("; status %s → %s", c.Status, newStatus)
+			detail += fmt.Sprintf("; status: %s → %s", words(c.Status), words(newStatus))
 		}
 		return false, addCallLog(tx, serverID, callID, actor, "unit_unassigned", detail)
 	}) {
 		return
 	}
-	invalidateDispatch(serverID)
+	notifyDispatch(serverID, dispatchEvent{Type: "call.updated", CallID: callID})
 	respondCall(w, serverID, callID, http.StatusOK)
 }
 
@@ -983,6 +1002,7 @@ func callNotesHandler(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
+	notifyDispatch(serverID, dispatchEvent{Type: "call.updated", CallID: callID})
 	w.WriteHeader(http.StatusCreated)
 }
 
@@ -1047,7 +1067,7 @@ func unitsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id, _ := res.LastInsertId()
-		invalidateDispatch(serverID)
+		notifyDispatch(serverID, dispatchEvent{Type: "unit.updated"})
 		u := dispatchUnit{ID: int(id), Callsign: callsign, Status: unitAvailable}
 		if err := db.QueryRow(`SELECT DATE_FORMAT(updated_at, `+utcFormat+`) FROM units WHERE id = ?`, id).Scan(&u.UpdatedAt); err != nil {
 			serverError(w, err)
@@ -1118,7 +1138,7 @@ func unitByIDHandler(w http.ResponseWriter, r *http.Request) {
 	}) {
 		return
 	}
-	invalidateDispatch(serverID)
+	notifyDispatch(serverID, dispatchEvent{Type: "unit.updated"})
 	if r.Method == http.MethodDelete {
 		w.WriteHeader(http.StatusNoContent)
 		return

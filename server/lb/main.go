@@ -121,6 +121,13 @@ func proxyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("routing %s -> %s", r.URL.Path, b.URL)
+	// Live update streams stay open for minutes, far past this server's
+	// WriteTimeout (40s), which would cut them. The API instance limits each
+	// stream's life and sets a deadline on every write, so lifting the
+	// deadline here doesn't let a stuck connection live forever.
+	if strings.HasPrefix(r.URL.Path, "/api/stream/") {
+		http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	}
 	b.Proxy.ServeHTTP(w, r)
 }
 

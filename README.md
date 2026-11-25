@@ -100,7 +100,7 @@ balancer locally and point `VITE_API_URL` straight at one backend.
 ## Checks before you push
 
 ```
-cd gta-dashboard && npx tsc --noEmit -p tsconfig.app.json && npm run build
+cd gta-dashboard && npx tsc --noEmit -p tsconfig.app.json && npm test && npm run build
 cd server && go vet ./... && go test -count=1 ./...
 ```
 
@@ -280,3 +280,41 @@ pending ──assign a unit──► dispatched ──► en_route ──► on_
 
 "dispatch" = dispatcher, supervisor, admin. Existing database? Run
 `server/migrations/007_dispatch.sql` (after 006).
+
+### The Dispatch page
+
+`/dispatch` in the dashboard (everyone who can read calls sees it; only
+dispatch roles get the buttons):
+
+- **Board:** open calls, most urgent first; calls nobody is handling yet
+  above ones already worked. New calls are outlined and marked NEW, with an
+  optional sound for priority 1 (off by default; browsers only allow sound
+  after a click).
+- **Call drawer:** click a call to assign or remove units, move its status,
+  change priority, close it with a disposition, add notes, and read the
+  timeline.
+- **Units:** add units by callsign, set them available / busy / off duty,
+  jump to the call a unit is on.
+
+**Live updates.** The page keeps `GET /api/stream/dispatch` open
+(Server-Sent Events). Every change, from the game or from another
+dispatcher, sends a small notice and the page reloads what changed (at most
+once a second, so a burst of game events can't hit the rate limit). The
+notice carries no data, only "something changed", so the stream can't show
+anything the normal endpoints wouldn't. Both API instances get every notice
+through Redis pub/sub, whichever one a browser is connected to.
+
+- The header shows **Live**, or **Reconnecting…** while the connection is
+  down; the board then refreshes every 15 seconds until it is back.
+- Each stream lasts at most 5 minutes, then the browser reconnects, so a
+  removed role stops hearing notices soon. A heartbeat every 20 seconds keeps
+  proxies from closing quiet streams (nginx waits 45s).
+- Limits: 10 streams per address, 1000 per API instance.
+- The load balancer and API lift their write timeouts only for
+  `/api/stream/` (each write still has its own deadline).
+
+**Rate limit note:** the dashboard allows 5 requests per second per
+address. Several dispatchers behind one connection (an office, a shared
+home network) share that allowance. The page is careful with requests,
+but if a whole dispatch room works from one address, raise
+`rateLimitPerSecond` / `rateLimitBurst` in `server/ratelimit.go`.
