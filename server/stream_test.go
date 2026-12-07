@@ -351,3 +351,24 @@ func TestStream_NeedsCallsRead(t *testing.T) {
 		t.Errorf("a refused request must not hold a stream")
 	}
 }
+
+// An officer's request reaches every board as an alert (the board sounds
+// it), separate from ordinary updates.
+func TestStream_RequestsAlertTheBoard(t *testing.T) {
+	setupTestDB(t)
+	setupStream(t)
+	board := openStream(t, streamServer(t, defaultServerID, 30*time.Second).URL, viewerKey)
+	o := newOfficer(t, "Alpha", "police", defaultServerID)
+	unit := offDutyUnit(t, "ALERT-1")
+	board.expect("unit.updated", 0) // the unit was created
+	mustCode(t, o.signOn(t, unit), http.StatusOK, "sign on")
+	board.expect("unit.updated", 0) // and now has a crew
+	c := newCallOn(t, defaultServerID, nil)
+	board.expect("call.created", c.ID)
+	mustCode(t, o.respond(t, c.ID), http.StatusOK, "respond")
+	board.expect("call.updated", c.ID)
+	board.expect("unit.updated", 0)
+
+	mustCode(t, o.request(t, "backup_urgent"), http.StatusOK, "urgent backup")
+	board.expect("call.alert", c.ID)
+}

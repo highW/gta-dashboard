@@ -18,6 +18,7 @@ import AuditLogView from "./components/AuditLogView";
 import MembersPage from "./pages/admin/MembersPage";
 import JudicialPage from "./pages/judicial/JudicialPage";
 import DispatchPage from "./pages/dispatch/DispatchPage";
+import MyUnitPage from "./pages/patrol/MyUnitPage";
 
 function FullScreenMessage({ children }: { children: React.ReactNode }) {
   return (
@@ -102,6 +103,15 @@ export default function App() {
               <Route path="players" element={<PlayersPage />} />
               <Route path="records" element={<RecordsView />} />
             </Route>
+
+            <Route
+              path="patrol"
+              element={
+                <RequirePermission permission="units.crew">
+                  <MyUnitPage />
+                </RequirePermission>
+              }
+            />
 
             <Route
               path="dispatch"

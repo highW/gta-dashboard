@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { MapPin, Plus, Volume2, VolumeX, Wifi, WifiOff } from "lucide-react";
+import { List, Map as MapIcon, MapPin, Plus, Volume2, VolumeX } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import { fetchCalls, fetchUnits } from "../../services/dispatch";
 import type { BoardFilter, DispatchCall, DispatchUnit } from "../../services/dispatch";
 import { apiErrorMessage } from "../../services/mockData";
 import { timeAgo } from "../../utils/time";
-import { DISPOSITIONS, label, newCallIds, place, sortBoard, sortClosed } from "./dispatchLogic";
+import { DISPOSITIONS, hasPosition, label, newCallIds, place, sortBoard, sortClosed } from "./dispatchLogic";
 import { useDispatchStream } from "./useDispatchStream";
 import type { LiveStatus, StreamEvent } from "./useDispatchStream";
 import CallDrawer from "./CallDrawer";
+import CityMap from "./CityMap";
 import UnitsPanel from "./UnitsPanel";
 import NewCallDialog from "./NewCallDialog";
-import { PriorityBadge, StatusDot, buttonClass, primaryButtonClass } from "./ui";
+import { LiveBadge, PriorityBadge, RequestBadges, StatusDot, buttonClass, primaryButtonClass } from "./ui";
 
 // Reloads triggered by live notices are spaced at least this far apart, so
 // a burst of game events (a shootout) can't trip the API's rate limit.
@@ -39,6 +40,13 @@ export default function DispatchPage() {
   const [drawerKey, setDrawerKey] = useState(0);
   const [creating, setCreating] = useState(false);
   const [highlight, setHighlight] = useState<Set<number>>(new Set());
+  const [view, setView] = useState<"list" | "map">(() => {
+    try {
+      return localStorage.getItem("dispatchView") === "map" ? "map" : "list";
+    } catch {
+      return "list";
+    }
+  });
   const [sound, setSound] = useState(() => {
     try {
       return localStorage.getItem("dispatchSound") === "on";
@@ -130,6 +138,16 @@ export default function DispatchPage() {
           scheduleReload({ calls: true, units: true });
           if (ev.callId === openCallRef.current) setDrawerKey((k) => k + 1);
           return;
+        case "call.alert": // an officer asked for backup or a supervisor
+          scheduleReload({ calls: true, units: false });
+          if (ev.callId === openCallRef.current) setDrawerKey((k) => k + 1);
+          if (ev.callId !== undefined) {
+            const id = ev.callId;
+            setHighlight((h) => new Set([...h, id]));
+            setTimeout(() => setHighlight((h) => new Set([...h].filter((x) => x !== id))), HIGHLIGHT_MS);
+          }
+          if (soundRef.current) beep();
+          return;
         case "unit.updated": // a unit was added, removed or set busy/off duty
           scheduleReload({ calls: false, units: true });
           return;
@@ -211,6 +229,7 @@ export default function DispatchPage() {
 
       <div className="grid gap-6 lg:grid-cols-3 items-start">
         <section className="lg:col-span-2 space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
           <div role="tablist" className="inline-flex rounded-md border border-[var(--border-color)] p-0.5 bg-[var(--bg-surface)]">
             {(["active", "closed"] as BoardFilter[]).map((f) => (
               <button
@@ -231,9 +250,54 @@ export default function DispatchPage() {
               </button>
             ))}
           </div>
+          <div className="ml-auto inline-flex rounded-md border border-[var(--border-color)] p-0.5 bg-[var(--bg-surface)]">
+            {(
+              [
+                ["list", "List", List],
+                ["map", "Map", MapIcon],
+              ] as const
+            ).map(([v, text, Icon]) => (
+              <button
+                key={v}
+                aria-pressed={view === v}
+                onClick={() => {
+                  setView(v);
+                  try {
+                    localStorage.setItem("dispatchView", v);
+                  } catch {
+                    // storage unavailable: the choice lasts for this visit only
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-sm rounded ${
+                  view === v ? "bg-[var(--bg-page)] text-[var(--text-primary)]" : "text-[var(--text-secondary)]"
+                }`}
+              >
+                <Icon size={14} /> {text}
+              </button>
+            ))}
+          </div>
+          </div>
 
           {shown === null && <p className="text-sm text-[var(--text-muted)]">Loading...</p>}
-          {shown?.length === 0 && (
+          {shown && view === "map" && (
+            <>
+              <CityMap calls={shown} highlight={highlight} onOpen={setOpenCall} />
+              {shown.some((c) => !hasPosition(c)) && (
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className="text-[var(--text-muted)]">No location on the map:</span>
+                  {shown
+                    .filter((c) => !hasPosition(c))
+                    .map((c) => (
+                      <button key={c.id} onClick={() => setOpenCall(c.id)} className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)]">
+                        <PriorityBadge priority={c.priority} />
+                        {label(c.nature)} <span className="text-[var(--text-muted)]">#{c.id}</span>
+                      </button>
+                    ))}
+                </div>
+              )}
+            </>
+          )}
+          {view === "list" && shown?.length === 0 && (
             <p className="text-sm text-[var(--text-muted)] border border-dashed border-[var(--border-color)] rounded-lg px-4 py-10 text-center">
               {filter === "active"
                 ? "No open calls. 911 calls from the game appear here the moment they come in."
@@ -241,7 +305,7 @@ export default function DispatchPage() {
             </p>
           )}
           <ul className="space-y-2">
-            {shown?.map((c) => (
+            {view === "list" && shown?.map((c) => (
               <li key={c.id}>
                 <CallCard call={c} isNew={highlight.has(c.id)} onOpen={() => setOpenCall(c.id)} />
               </li>
@@ -291,7 +355,7 @@ function CallCard({ call, isNew, onOpen }: { call: DispatchCall; isNew: boolean;
         <div className="flex items-baseline gap-2">
           <span className="font-semibold">{label(call.nature)}</span>
           <span className="text-xs text-[var(--text-muted)]">#{call.id}</span>
-          {isNew && <span className="text-xs font-semibold text-[var(--accent)]">NEW</span>}
+          {isNew && call.status === "pending" && <span className="text-xs font-semibold text-[var(--accent)]">NEW</span>}
           <span className="ml-auto text-xs text-[var(--text-muted)] whitespace-nowrap">{timeAgo(call.createdAt)}</span>
         </div>
         <p className="text-sm text-[var(--text-secondary)] truncate">{call.summary}</p>
@@ -300,33 +364,23 @@ function CallCard({ call, isNew, onOpen }: { call: DispatchCall; isNew: boolean;
             <MapPin size={12} strokeWidth={1.75} /> {place(call.location)}
           </span>
           <StatusDot status={call.status} />
+          <RequestBadges call={call} />
           {call.disposition && (
             <span className="text-xs text-[var(--text-muted)]">{label(call.disposition, DISPOSITIONS)}</span>
           )}
           {call.units.map((u) => (
-            <span key={u.id} className="text-xs px-1.5 py-0.5 rounded border border-[var(--border-color)] bg-[var(--bg-page)]">
+            <span
+              key={u.id}
+              title={u.crew.length ? u.crew.join(", ") : "No crew signed on"}
+              className="text-xs px-1.5 py-0.5 rounded border border-[var(--border-color)] bg-[var(--bg-page)]"
+            >
               {u.callsign}
+              {u.status !== call.status && <span className="text-[var(--text-muted)]"> · {u.status === "dispatched" ? "dispatched" : u.status.replace("_", " ")}</span>}
             </span>
           ))}
         </div>
       </div>
     </button>
-  );
-}
-
-function LiveBadge({ status }: { status: LiveStatus }) {
-  const live = status === "live";
-  return (
-    <span
-      role="status"
-      title={live ? "New calls appear instantly" : "Live updates are reconnecting; the board refreshes every 15 seconds meanwhile"}
-      className={`inline-flex items-center gap-1.5 text-xs px-2 py-1 rounded border ${
-        live ? "border-emerald-500/30 text-emerald-400" : "border-amber-500/30 text-amber-400"
-      }`}
-    >
-      {live ? <Wifi size={14} /> : <WifiOff size={14} />}
-      {live ? "Live" : status === "connecting" ? "Connecting…" : "Reconnecting…"}
-    </span>
   );
 }
 

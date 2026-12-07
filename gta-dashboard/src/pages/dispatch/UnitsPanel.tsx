@@ -88,8 +88,13 @@ export default function UnitsPanel({
       <ul className="divide-y divide-[var(--border-color)]">
         {units?.map((u) => (
           <li key={u.id} className="flex items-center gap-2 py-2">
-            <span className="font-medium text-sm w-28 truncate" title={u.callsign}>
-              {u.callsign}
+            <span className="w-28 min-w-0">
+              <span className="block font-medium text-sm truncate" title={u.callsign}>
+                {u.callsign}
+              </span>
+              <span className="block text-xs text-[var(--text-muted)] truncate" title={u.crew.map((m) => m.name).join(", ")}>
+                {u.crew.length ? u.crew.map((m) => m.name).join(", ") : "No crew"}
+              </span>
             </span>
             {u.currentCallId !== null ? (
               <>

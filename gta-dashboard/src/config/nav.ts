@@ -1,4 +1,5 @@
 import {
+  Car,
   LayoutDashboard,
   RadioTower,
   Scale,
@@ -41,6 +42,14 @@ export const NAV: NavItem[] = [
     hint: "Players, records, warrants",
     icon: Shield,
     permission: "players.read",
+    group: "main",
+  },
+  {
+    to: "/patrol",
+    label: "My unit",
+    hint: "Your unit, your calls",
+    icon: Car,
+    permission: "units.crew",
     group: "main",
   },
   {

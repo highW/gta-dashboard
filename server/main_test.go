@@ -70,7 +70,7 @@ func resetTestTables(t *testing.T, dsn string) {
 	}
 	defer conn.Close()
 	// children first, so foreign keys don't block the drops
-	if _, err := conn.Exec(`DROP TABLE IF EXISTS call_log, units, calls, game_events, audit_log, warrants, arrests, players, memberships, users, servers`); err != nil {
+	if _, err := conn.Exec(`DROP TABLE IF EXISTS unit_crew, call_log, units, calls, game_events, audit_log, warrants, arrests, players, memberships, users, servers`); err != nil {
 		t.Fatalf("reset test tables: %v", err)
 	}
 }

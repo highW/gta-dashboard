@@ -4,6 +4,7 @@ import {
   addNote,
   assignUnit,
   changeCall,
+  clearRequest,
   fetchCall,
   removeUnit,
 } from "../../services/dispatch";
@@ -19,7 +20,7 @@ import {
   nextStatuses,
   place,
 } from "./dispatchLogic";
-import { PriorityBadge, StatusDot, buttonClass, inputClass, primaryButtonClass } from "./ui";
+import { PriorityBadge, RequestBadges, StatusDot, buttonClass, inputClass, primaryButtonClass } from "./ui";
 
 // Reloads of the drawer are spaced at least this far apart: an action and
 // the live notice it causes arrive together and need only one reload.
@@ -174,6 +175,31 @@ export default function CallDrawer({
               )}
             </section>
 
+            {/* Requests from officers on the call */}
+            {(call.backupRequest || call.supervisorRequest) && (
+              <section className="space-y-2 border border-[var(--accent)]/40 rounded-md p-3">
+                <div className="flex flex-wrap gap-2">
+                  <RequestBadges call={call} />
+                </div>
+                {call.backupRequest && (
+                  <RequestRow
+                    text={`Backup asked by ${call.backupRequest.by} · ${timeAgo(call.backupRequest.at)}. Answered when another unit joins.`}
+                    canHandle={canDispatch}
+                    busy={busy}
+                    onHandled={() => run(() => clearRequest(call.id, "backup"))}
+                  />
+                )}
+                {call.supervisorRequest && (
+                  <RequestRow
+                    text={`Supervisor asked by ${call.supervisorRequest.by} · ${timeAgo(call.supervisorRequest.at)}. Answered when a unit with a supervisor joins.`}
+                    canHandle={canDispatch}
+                    busy={busy}
+                    onHandled={() => run(() => clearRequest(call.id, "supervisor"))}
+                  />
+                )}
+              </section>
+            )}
+
             {/* Units */}
             <section className="space-y-2">
               <h3 className="text-xs uppercase tracking-wide text-[var(--text-muted)]">Units</h3>
@@ -188,6 +214,11 @@ export default function CallDrawer({
                   >
                     <span className="font-medium">{u.callsign}</span>
                     <StatusDot status={u.status} />
+                    {u.crew.length > 0 && (
+                      <span className="text-xs text-[var(--text-muted)] max-w-[10rem] truncate" title={u.crew.join(", ")}>
+                        {u.crew.join(", ")}
+                      </span>
+                    )}
                     {canDispatch && !final && (
                       <button
                         onClick={() => run(() => removeUnit(call.id, u.id))}
@@ -346,6 +377,29 @@ export default function CallDrawer({
           </>
         )}
       </aside>
+    </div>
+  );
+}
+
+function RequestRow({
+  text,
+  canHandle,
+  busy,
+  onHandled,
+}: {
+  text: string;
+  canHandle: boolean;
+  busy: boolean;
+  onHandled: () => void;
+}) {
+  return (
+    <div className="flex items-start gap-2 text-sm text-[var(--text-secondary)]">
+      <p className="flex-1">{text}</p>
+      {canHandle && (
+        <button disabled={busy} onClick={onHandled} className={`${buttonClass} py-1 text-xs`}>
+          Mark handled
+        </button>
+      )}
     </div>
   );
 }

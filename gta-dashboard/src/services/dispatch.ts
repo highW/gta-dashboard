@@ -9,7 +9,26 @@ export type UnitStatus = "available" | "busy" | "off_duty" | "dispatched" | "en_
 export interface UnitRef {
   id: number;
   callsign: string;
+  /** This unit's own progress on the call (backup can be behind). */
   status: UnitStatus;
+  /** Names of the officers on board. */
+  crew: string[];
+}
+
+/** An open backup or supervisor request from an officer on the call. */
+export interface CallRequest {
+  at: string;
+  by: string;
+  /** Backup: the unit that asked. */
+  unitId?: number;
+  /** Backup: officer needs assistance. */
+  urgent?: boolean;
+}
+
+export interface CrewMember {
+  userId: number;
+  name: string;
+  role: string;
 }
 
 export interface DispatchCall {
@@ -24,6 +43,8 @@ export interface DispatchCall {
   callerName?: string;
   location: { street?: string; area?: string; x?: number; y?: number; z?: number };
   disposition?: string;
+  backupRequest: CallRequest | null;
+  supervisorRequest: CallRequest | null;
   /** UTC, "2026-11-23T21:04:05Z". */
   createdAt: string;
   updatedAt: string;
@@ -51,6 +72,7 @@ export interface DispatchUnit {
   status: UnitStatus;
   currentCallId: number | null;
   updatedAt: string;
+  crew: CrewMember[];
 }
 
 export type BoardFilter = "active" | "closed";
@@ -114,4 +136,48 @@ export function setUnitStatus(id: number, status: "available" | "busy" | "off_du
 
 export function deleteUnit(id: number): Promise<void> {
   return api.delete(`/units/${id}`).then(() => undefined);
+}
+
+export function clearRequest(callId: number, kind: "backup" | "supervisor"): Promise<DispatchCall> {
+  return api.delete(`/calls/${callId}/requests/${kind}`).then((res) => res.data);
+}
+
+// ---------------------------------------------------------------------
+// The officer's own unit (server/crew.go). Needs a Discord sign-in: an
+// API key is not a person and can't be on a crew.
+// ---------------------------------------------------------------------
+
+export interface MyUnit {
+  unit: DispatchUnit | null;
+  call: DispatchCall | null;
+}
+
+export type RequestKind = "backup" | "backup_urgent" | "supervisor";
+
+export function fetchMyUnit(): Promise<MyUnit> {
+  return api.get("/me/unit").then((res) => res.data);
+}
+
+export function signOn(unitId: number): Promise<MyUnit> {
+  return api.post("/me/unit", { unitId }).then((res) => res.data);
+}
+
+export function signOff(): Promise<MyUnit> {
+  return api.delete("/me/unit").then((res) => res.data);
+}
+
+export function setMyStatus(status: "available" | "busy" | "en_route" | "on_scene"): Promise<MyUnit> {
+  return api.post("/me/unit/status", { status }).then((res) => res.data);
+}
+
+export function respondTo(callId: number): Promise<MyUnit> {
+  return api.post("/me/unit/respond", { callId }).then((res) => res.data);
+}
+
+export function clearMyCall(disposition?: string): Promise<MyUnit> {
+  return api.post("/me/unit/clear", disposition ? { disposition } : {}).then((res) => res.data);
+}
+
+export function requestHelp(kind: RequestKind): Promise<MyUnit> {
+  return api.post("/me/unit/request", { kind }).then((res) => res.data);
 }

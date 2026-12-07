@@ -139,8 +139,8 @@ Auto marks to this repository. Use original artwork only.
 | Role | Can do |
 |---|---|
 | viewer | read players, arrests, warrants, stats, game events, the dispatch board |
-| police | viewer + log arrests, request warrants, add notes to calls |
-| supervisor | police + void a record made in error, read the audit log, run dispatch |
+| police | viewer + log arrests, request warrants, add notes to calls, work a unit (My unit page) |
+| supervisor | police + void a record made in error, read the audit log, run dispatch; answers supervisor requests |
 | dispatcher | viewer + run dispatch (calls, units, statuses), add notes to calls |
 | prosecutor | viewer + decide arrests (convicted / released), request warrants |
 | judge | viewer + approve or deny warrant requests, issue and clear warrants |
@@ -313,8 +313,53 @@ through Redis pub/sub, whichever one a browser is connected to.
 - The load balancer and API lift their write timeouts only for
   `/api/stream/` (each write still has its own deadline).
 
+**Map view.** The List / Map switch above the board shows active calls on a
+mock city map (original drawing, no map tiles or game art) at the x/y the
+game sends, colored by priority; urgent backup rings. Click a marker to open
+the call. Calls without coordinates are listed under the map. The area shown
+is `MAP_BOUNDS` in `gta-dashboard/src/pages/dispatch/dispatchLogic.ts`; for a
+real server, set it to your play area and redraw `CityMap.tsx`.
+
 **Rate limit note:** the dashboard allows 5 requests per second per
 address. Several dispatchers behind one connection (an office, a shared
 home network) share that allowance. The page is careful with requests,
 but if a whole dispatch room works from one address, raise
 `rateLimitPerSecond` / `rateLimitBurst` in `server/ratelimit.go`.
+
+## Crews: officers in units (My unit page)
+
+Officers work the street from **My unit** (`/patrol`). It needs a Discord
+sign-in, because an API key isn't a person and can't be on a crew. Police,
+supervisors and admins can use it.
+
+- **Sign on / off:** pick a unit and join its crew (up to 4 officers, one
+  unit each). The first officer on board puts an off-duty unit on duty; the
+  last one off takes it off duty. The last officer can't sign off while the
+  unit is on a call.
+- **Own status:** off a call, available or busy. On a call, each unit has
+  its own progress (dispatched → en route → on scene, forward only), so
+  backup can be en route while the first unit is on scene. The call always
+  shows its furthest unit's status.
+- **Respond:** an available unit can join any open call on its own
+  (self-dispatch); the timeline says "responding".
+- **Clear:** leave the call. The last unit closes it, with a disposition.
+- **Requests:** *Request backup*, *Officer needs assistance* (urgent: the
+  call goes to priority 1 and the board alerts), *Request supervisor*. Backup
+  is answered when another unit joins; a supervisor request when a unit with
+  a supervisor on its crew joins. Dispatch can also mark either handled.
+  Requests end with the call.
+
+Dispatch sees crews on the units panel and call cards, request badges on the
+board, and an alert (sound, if turned on) for every request.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/me/unit` | my unit (with crew) and its call |
+| `POST /api/me/unit` · `DELETE` | sign on `{"unitId": n}` · sign off |
+| `POST /api/me/unit/status` | `available` / `busy` off a call; `en_route` / `on_scene` on one |
+| `POST /api/me/unit/respond` | `{"callId": n}` |
+| `POST /api/me/unit/clear` | leave the call; the last unit sends `{"disposition": "..."}` |
+| `POST /api/me/unit/request` | `{"kind": "backup" \| "backup_urgent" \| "supervisor"}` |
+| `DELETE /api/calls/{id}/requests/{backup\|supervisor}` | dispatch: mark handled |
+
+Existing database? Run `server/migrations/008_crews.sql` (after 007).

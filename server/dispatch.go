@@ -137,9 +137,18 @@ type callLocation struct {
 }
 
 type unitRef struct {
-	ID       int    `json:"id"`
-	Callsign string `json:"callsign"`
-	Status   string `json:"status"`
+	ID       int      `json:"id"`
+	Callsign string   `json:"callsign"`
+	Status   string   `json:"status"` // this unit's own progress on the call
+	Crew     []string `json:"crew"`   // officers' names
+}
+
+// callRequest is an open backup or supervisor request on a call.
+type callRequest struct {
+	At     string `json:"at"`               // UTC
+	By     string `json:"by"`               // who asked
+	UnitID int    `json:"unitId,omitempty"` // backup: the asking unit
+	Urgent bool   `json:"urgent,omitempty"` // backup: officer needs assistance
 }
 
 type dispatchCall struct {
@@ -153,11 +162,14 @@ type dispatchCall struct {
 	CallerName  string       `json:"callerName,omitempty"`
 	Location    callLocation `json:"location"`
 	Disposition string       `json:"disposition,omitempty"`
-	CreatedAt   string       `json:"createdAt"`
-	UpdatedAt   string       `json:"updatedAt"`
-	ClosedAt    *string      `json:"closedAt"`
-	Version     int          `json:"version"`
-	Units       []unitRef    `json:"units"`
+	// Open requests from officers on the call; null when none.
+	BackupRequest     *callRequest `json:"backupRequest"`
+	SupervisorRequest *callRequest `json:"supervisorRequest"`
+	CreatedAt         string       `json:"createdAt"`
+	UpdatedAt         string       `json:"updatedAt"`
+	ClosedAt          *string      `json:"closedAt"`
+	Version           int          `json:"version"`
+	Units             []unitRef    `json:"units"`
 }
 
 type callLogEntry struct {
@@ -174,11 +186,12 @@ type callDetail struct {
 }
 
 type dispatchUnit struct {
-	ID            int    `json:"id"`
-	Callsign      string `json:"callsign"`
-	Status        string `json:"status"`
-	CurrentCallID *int64 `json:"currentCallId"`
-	UpdatedAt     string `json:"updatedAt"`
+	ID            int          `json:"id"`
+	Callsign      string       `json:"callsign"`
+	Status        string       `json:"status"`
+	CurrentCallID *int64       `json:"currentCallId"`
+	UpdatedAt     string       `json:"updatedAt"`
+	Crew          []crewMember `json:"crew"`
 }
 
 // newCall is what creating a call needs, from a dispatcher or the game.
@@ -207,6 +220,8 @@ const utcFormat = `'%Y-%m-%dT%H:%i:%sZ'`
 
 const callColumns = `id, source, game_event_id, nature, priority, status, summary, caller_name,
 	street, area, x, y, z, disposition,
+	DATE_FORMAT(backup_requested_at, ` + utcFormat + `), backup_urgent, backup_requested_by, backup_requested_unit,
+	DATE_FORMAT(supervisor_requested_at, ` + utcFormat + `), supervisor_requested_by,
 	DATE_FORMAT(created_at, ` + utcFormat + `), DATE_FORMAT(updated_at, ` + utcFormat + `),
 	DATE_FORMAT(closed_at, ` + utcFormat + `), version`
 
@@ -217,10 +232,21 @@ func scanCall(s rowScanner) (dispatchCall, error) {
 	var gameEvent sql.NullInt64
 	var caller, street, area, disposition, closedAt sql.NullString
 	var x, y, z sql.NullFloat64
+	var backupAt, backupBy, supervisorAt, supervisorBy sql.NullString
+	var backupUrgent bool
+	var backupUnit sql.NullInt64
 	err := s.Scan(&c.ID, &c.Source, &gameEvent, &c.Nature, &c.Priority, &c.Status, &c.Summary, &caller,
-		&street, &area, &x, &y, &z, &disposition, &c.CreatedAt, &c.UpdatedAt, &closedAt, &c.Version)
+		&street, &area, &x, &y, &z, &disposition,
+		&backupAt, &backupUrgent, &backupBy, &backupUnit, &supervisorAt, &supervisorBy,
+		&c.CreatedAt, &c.UpdatedAt, &closedAt, &c.Version)
 	if err != nil {
 		return c, err
+	}
+	if backupAt.Valid {
+		c.BackupRequest = &callRequest{At: backupAt.String, By: backupBy.String, UnitID: int(backupUnit.Int64), Urgent: backupUrgent}
+	}
+	if supervisorAt.Valid {
+		c.SupervisorRequest = &callRequest{At: supervisorAt.String, By: supervisorBy.String}
 	}
 	if gameEvent.Valid {
 		c.GameEventID = &gameEvent.Int64
@@ -264,6 +290,7 @@ func unitsOnCalls(q querier, serverID int, callIDs []int64) (map[int64][]unitRef
 	if len(callIDs) == 0 {
 		return out, nil
 	}
+	var unitIDs []int
 	args := []any{serverID}
 	marks := make([]string, len(callIDs))
 	for i, id := range callIDs {
@@ -282,9 +309,26 @@ func unitsOnCalls(q querier, serverID int, callIDs []int64) (map[int64][]unitRef
 		if err := rows.Scan(&u.ID, &u.Callsign, &u.Status, &callID); err != nil {
 			return nil, err
 		}
+		u.Crew = []string{}
 		out[callID] = append(out[callID], u)
+		unitIDs = append(unitIDs, u.ID)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	crews, err := crewForUnits(q, serverID, unitIDs)
+	if err != nil {
+		return nil, err
+	}
+	for callID, units := range out {
+		for i := range units {
+			for _, m := range crews[units[i].ID] {
+				out[callID][i].Crew = append(out[callID][i].Crew, m.Name)
+			}
+		}
+	}
+	return out, nil
 }
 
 func addCallLog(q querier, serverID int, callID int64, actor, action, detail string) error {
@@ -393,7 +437,8 @@ func pathID(r *http.Request, name string) (int64, bool) {
 
 // inTx runs fn in a transaction. fn answers the request itself when it
 // returns handled=true without an error (a 404 or 409, say); the
-// transaction is then rolled back. An error rolls back and answers 500.
+// transaction is then rolled back. A refusal error (see crew.go) rolls back
+// and becomes the answer; any other error rolls back and answers 500.
 //
 // If MySQL picked this transaction as the loser of a deadlock or a lock
 // wait timed out, nothing was written and nothing was answered, so the whole
@@ -404,6 +449,11 @@ func inTx(w http.ResponseWriter, fn func(tx *sql.Tx) (handled bool, err error)) 
 		handled, err := runTx(fn)
 		if err != nil && isRetryableLockError(err) && attempt < attempts {
 			continue
+		}
+		var no refusal
+		if errors.As(err, &no) {
+			http.Error(w, no.msg, no.code)
+			return false
 		}
 		if err != nil {
 			serverError(w, err)
@@ -763,37 +813,37 @@ func callByIDHandler(w http.ResponseWriter, r *http.Request) {
 					return false, err
 				}
 			}
-			closedAt := "closed_at"
-			if newStatus != c.Status {
-				switch newStatus {
-				case callEnRoute, callOnScene:
-					if _, err := tx.Exec(`UPDATE units SET status = ?, updated_at = UTC_TIMESTAMP()
-						WHERE current_call_id = ? AND server_id = ?`, newStatus, id, serverID); err != nil {
-						return false, err
-					}
-				case callClosed, callCancelled:
-					if _, err := tx.Exec(`UPDATE units SET status = ?, current_call_id = NULL, updated_at = UTC_TIMESTAMP()
-						WHERE current_call_id = ? AND server_id = ?`, unitAvailable, id, serverID); err != nil {
-						return false, err
-					}
-					closedAt = "UTC_TIMESTAMP()"
-				}
-				detail := fmt.Sprintf("Status: %s → %s", words(c.Status), words(newStatus))
-				if closing {
-					detail += " (" + words(*body.Disposition) + ")"
-				}
-				if err := addCallLog(tx, serverID, id, actor, "status", detail); err != nil {
+			if newPriority != c.Priority {
+				if _, err := tx.Exec(`UPDATE calls SET priority = ? WHERE id = ? AND server_id = ?`, newPriority, id, serverID); err != nil {
 					return false, err
 				}
 			}
-			var disposition any
-			if closing {
-				disposition = *body.Disposition
+			if newStatus == c.Status {
+				return false, touchCall(tx, serverID, id)
 			}
-			_, err = tx.Exec(`UPDATE calls SET status = ?, priority = ?, disposition = COALESCE(?, disposition),
-					closed_at = `+closedAt+`, updated_at = UTC_TIMESTAMP(), version = version + 1
-				WHERE id = ? AND server_id = ?`, newStatus, newPriority, disposition, id, serverID)
-			return false, err
+			switch newStatus {
+			case callClosed, callCancelled:
+				disposition := ""
+				if closing {
+					disposition = *body.Disposition
+				}
+				return false, finishCall(tx, serverID, c, newStatus, disposition, actor)
+			case callEnRoute, callOnScene:
+				// Every unit on the call moves at least that far; none goes back.
+				if _, err := tx.Exec(`UPDATE units SET status = ?, updated_at = UTC_TIMESTAMP()
+					WHERE current_call_id = ? AND server_id = ? AND (status = 'dispatched' OR ? = 'on_scene')`,
+					newStatus, id, serverID, newStatus); err != nil {
+					return false, err
+				}
+			}
+			if _, err := recomputeCallStatus(tx, serverID, id, c.Status); err != nil {
+				return false, err
+			}
+			if err := addCallLog(tx, serverID, id, actor, "status",
+				fmt.Sprintf("Status: %s → %s", words(c.Status), words(newStatus))); err != nil {
+				return false, err
+			}
+			return false, touchCall(tx, serverID, id)
 		}) {
 			return
 		}
@@ -841,51 +891,12 @@ func callUnitsHandler(w http.ResponseWriter, r *http.Request) {
 		// Lock order: the call, then the unit (see the top of this file).
 		c, err := loadCall(tx, serverID, callID, true)
 		if errors.Is(err, sql.ErrNoRows) {
-			http.Error(w, "Call not found", http.StatusNotFound)
-			return true, nil
+			return false, refuse(http.StatusNotFound, "Call not found")
 		}
 		if err != nil {
 			return false, err
 		}
-		if callIsFinal(c.Status) {
-			http.Error(w, "This call is "+c.Status+": no units can be assigned", http.StatusConflict)
-			return true, nil
-		}
-		var callsign, status string
-		var onCall sql.NullInt64
-		err = tx.QueryRow(`SELECT callsign, status, current_call_id FROM units WHERE id = ? AND server_id = ? FOR UPDATE`,
-			body.UnitID, serverID).Scan(&callsign, &status, &onCall)
-		if errors.Is(err, sql.ErrNoRows) {
-			http.Error(w, "Unit not found", http.StatusNotFound)
-			return true, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if onCall.Valid && onCall.Int64 == callID {
-			return false, nil // already on this call (a double click)
-		}
-		if status != unitAvailable {
-			http.Error(w, fmt.Sprintf("Unit %s is %s, not available", callsign, status), http.StatusConflict)
-			return true, nil
-		}
-		if _, err := tx.Exec(`UPDATE units SET status = ?, current_call_id = ?, updated_at = UTC_TIMESTAMP()
-			WHERE id = ? AND server_id = ?`, callDispatched, callID, body.UnitID, serverID); err != nil {
-			return false, err
-		}
-		newStatus := c.Status
-		if c.Status == callPending {
-			newStatus = callDispatched
-		}
-		if _, err := tx.Exec(`UPDATE calls SET status = ?, updated_at = UTC_TIMESTAMP(), version = version + 1
-			WHERE id = ? AND server_id = ?`, newStatus, callID, serverID); err != nil {
-			return false, err
-		}
-		detail := "Unit " + callsign + " assigned"
-		if newStatus != c.Status {
-			detail += fmt.Sprintf("; status: %s → %s", words(c.Status), words(newStatus))
-		}
-		return false, addCallLog(tx, serverID, callID, actor, "unit_assigned", detail)
+		return false, attachUnit(tx, serverID, c, body.UnitID, actor, false)
 	}) {
 		return
 	}
@@ -916,39 +927,12 @@ func callUnitByIDHandler(w http.ResponseWriter, r *http.Request) {
 	if !inTx(w, func(tx *sql.Tx) (bool, error) {
 		c, err := loadCall(tx, serverID, callID, true)
 		if errors.Is(err, sql.ErrNoRows) {
-			http.Error(w, "Call not found", http.StatusNotFound)
-			return true, nil
+			return false, refuse(http.StatusNotFound, "Call not found")
 		}
 		if err != nil {
 			return false, err
 		}
-		var callsign string
-		err = tx.QueryRow(`SELECT callsign FROM units WHERE id = ? AND server_id = ? AND current_call_id = ? FOR UPDATE`,
-			unitID, serverID, callID).Scan(&callsign)
-		if errors.Is(err, sql.ErrNoRows) {
-			http.Error(w, "That unit is not on this call", http.StatusNotFound)
-			return true, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if _, err := tx.Exec(`UPDATE units SET status = ?, current_call_id = NULL, updated_at = UTC_TIMESTAMP()
-			WHERE id = ? AND server_id = ?`, unitAvailable, unitID, serverID); err != nil {
-			return false, err
-		}
-		newStatus := c.Status
-		if len(c.Units) == 1 { // that was the last one
-			newStatus = callPending
-		}
-		if _, err := tx.Exec(`UPDATE calls SET status = ?, updated_at = UTC_TIMESTAMP(), version = version + 1
-			WHERE id = ? AND server_id = ?`, newStatus, callID, serverID); err != nil {
-			return false, err
-		}
-		detail := "Unit " + callsign + " removed"
-		if newStatus != c.Status {
-			detail += fmt.Sprintf("; status: %s → %s", words(c.Status), words(newStatus))
-		}
-		return false, addCallLog(tx, serverID, callID, actor, "unit_unassigned", detail)
+		return false, detachUnit(tx, serverID, c, int(unitID), actor, "removed")
 	}) {
 		return
 	}
@@ -1026,6 +1010,7 @@ func unitsHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			defer rows.Close()
 			units := []dispatchUnit{}
+			var ids []int
 			for rows.Next() {
 				var u dispatchUnit
 				var call sql.NullInt64
@@ -1036,8 +1021,20 @@ func unitsHandler(w http.ResponseWriter, r *http.Request) {
 					u.CurrentCallID = &call.Int64
 				}
 				units = append(units, u)
+				ids = append(ids, u.ID)
 			}
-			return units, rows.Err()
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
+			rows.Close()
+			crews, err := crewForUnits(db, serverID, ids)
+			if err != nil {
+				return nil, err
+			}
+			for i := range units {
+				units[i].Crew = nonNilCrew(crews[units[i].ID])
+			}
+			return units, nil
 		})
 
 	case http.MethodPost:
@@ -1068,7 +1065,7 @@ func unitsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		id, _ := res.LastInsertId()
 		notifyDispatch(serverID, dispatchEvent{Type: "unit.updated"})
-		u := dispatchUnit{ID: int(id), Callsign: callsign, Status: unitAvailable}
+		u := dispatchUnit{ID: int(id), Callsign: callsign, Status: unitAvailable, Crew: []crewMember{}}
 		if err := db.QueryRow(`SELECT DATE_FORMAT(updated_at, `+utcFormat+`) FROM units WHERE id = ?`, id).Scan(&u.UpdatedAt); err != nil {
 			serverError(w, err)
 			return
@@ -1127,6 +1124,15 @@ func unitByIDHandler(w http.ResponseWriter, r *http.Request) {
 		if onCall.Valid {
 			http.Error(w, fmt.Sprintf("Unit %s is on call %d: take it off the call first", callsign, onCall.Int64), http.StatusConflict)
 			return true, nil
+		}
+		if r.Method == http.MethodDelete || newStatus == unitOffDuty {
+			var crew int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM unit_crew WHERE unit_id = ? AND server_id = ?`, unitID, serverID).Scan(&crew); err != nil {
+				return false, err
+			}
+			if crew > 0 {
+				return false, refuse(http.StatusConflict, "Unit %s has %d officer(s) signed on: they sign off to end the shift", callsign, crew)
+			}
 		}
 		if r.Method == http.MethodDelete {
 			_, err = tx.Exec(`DELETE FROM units WHERE id = ? AND server_id = ?`, unitID, serverID)

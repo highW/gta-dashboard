@@ -282,6 +282,7 @@ const (
 	permCallsRead     permission = "calls.read"  // the dispatch board: calls and units
 	permCallsNote     permission = "calls.note"  // add a note to a call's timeline
 	permDispatch      permission = "calls.dispatch"
+	permPatrol        permission = "units.crew" // sign on to a unit and work it (see crew.go)
 	// calls.dispatch: create calls, assign and remove units, change a call's
 	// status and priority, close or cancel it, manage units
 )
@@ -291,7 +292,7 @@ var allPermissions = []permission{
 	permArrestsRead, permArrestsCreate, permArrestsDecide, permArrestsVoid,
 	permWarrantsRead, permWarrantsReq, permWarrantsIssue, permWarrantsDec, permWarrantsClear,
 	permStatsRead, permAuditRead, permMembersManage, permEventsRead,
-	permCallsRead, permCallsNote, permDispatch,
+	permCallsRead, permCallsNote, permDispatch, permPatrol,
 }
 
 var viewerPermissions = []permission{
@@ -311,9 +312,9 @@ var viewerPermissions = []permission{
 //	admin       everything, including members and deleting players
 var rolePermissions = map[role][]permission{
 	roleViewer: viewerPermissions,
-	rolePolice: withViewer(permArrestsCreate, permWarrantsReq, permCallsNote),
+	rolePolice: withViewer(permArrestsCreate, permWarrantsReq, permCallsNote, permPatrol),
 	roleSupervisor: withViewer(permArrestsCreate, permWarrantsReq,
-		permArrestsVoid, permAuditRead, permCallsNote, permDispatch),
+		permArrestsVoid, permAuditRead, permCallsNote, permDispatch, permPatrol),
 	roleDispatcher: withViewer(permCallsNote, permDispatch),
 	roleProsecutor: withViewer(permArrestsDecide, permWarrantsReq),
 	roleJudge:      withViewer(permWarrantsDec, permWarrantsIssue, permWarrantsClear),
@@ -1463,6 +1464,12 @@ func main() {
 	http.HandleFunc("/api/calls/{id}/notes", withCORS(rateLimit(requireAuth(callNotesHandler))))
 	http.HandleFunc("/api/units", withCORS(rateLimit(requireAuth(unitsHandler))))
 	http.HandleFunc("/api/units/{id}", withCORS(rateLimit(requireAuth(unitByIDHandler))))
+	http.HandleFunc("/api/calls/{id}/requests/{kind}", withCORS(rateLimit(requireAuth(callRequestByKindHandler))))
+	http.HandleFunc("/api/me/unit", withCORS(rateLimit(requireAuth(meUnitHandler))))
+	http.HandleFunc("/api/me/unit/status", withCORS(rateLimit(requireAuth(meUnitStatusHandler))))
+	http.HandleFunc("/api/me/unit/respond", withCORS(rateLimit(requireAuth(meRespondHandler))))
+	http.HandleFunc("/api/me/unit/clear", withCORS(rateLimit(requireAuth(meClearHandler))))
+	http.HandleFunc("/api/me/unit/request", withCORS(rateLimit(requireAuth(meRequestHandler))))
 	http.HandleFunc("/api/stream/dispatch", withCORS(rateLimit(requireAuth(dispatchStreamHandler))))
 	// Game servers, not browsers: no CORS (a web page has no business calling
 	// it), its own rate-limit allowance, and a signature instead of a sign-in.

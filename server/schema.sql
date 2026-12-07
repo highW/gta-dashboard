@@ -1,5 +1,5 @@
 -- schema.sql: full multi-tenant schema for FRESH installs and tests.
--- Existing databases are upgraded with the files in migrations/ (001 to 007);
+-- Existing databases are upgraded with the files in migrations/ (001 to 008);
 -- every statement here is IF NOT EXISTS / INSERT IGNORE, so running it on
 -- an already-migrated database changes nothing.
 --
@@ -162,6 +162,12 @@ CREATE TABLE IF NOT EXISTS calls (
   y             DOUBLE NULL,
   z             DOUBLE NULL,
   disposition   VARCHAR(32) NULL,         -- how it ended; set when closed
+  backup_requested_at     DATETIME NULL,  -- an officer asked for backup (cleared when another unit joins)
+  backup_urgent           TINYINT(1) NOT NULL DEFAULT 0, -- officer needs assistance
+  backup_requested_by     VARCHAR(100) NULL,
+  backup_requested_unit   INT NULL,       -- the asking unit; another unit answers it
+  supervisor_requested_at DATETIME NULL,  -- cleared when a unit with a supervisor joins
+  supervisor_requested_by VARCHAR(100) NULL,
   created_at    DATETIME NOT NULL,        -- UTC
   updated_at    DATETIME NOT NULL,        -- UTC
   closed_at     DATETIME NULL,            -- UTC; closed or cancelled
@@ -183,6 +189,7 @@ CREATE TABLE IF NOT EXISTS units (
   created_at      DATETIME NOT NULL,
   updated_at      DATETIME NOT NULL,
   UNIQUE KEY uq_units_server_callsign (server_id, callsign),
+  UNIQUE KEY uq_units_id_server (id, server_id),
   KEY idx_units_call (current_call_id, server_id),
   CONSTRAINT fk_units_server FOREIGN KEY (server_id) REFERENCES servers(id),
   -- A unit can only be on a call of its own server.
@@ -199,4 +206,17 @@ CREATE TABLE IF NOT EXISTS call_log (
   detail    VARCHAR(500) NOT NULL,
   KEY idx_call_log_call (call_id, server_id, id),
   CONSTRAINT fk_call_log_call FOREIGN KEY (call_id, server_id) REFERENCES calls(id, server_id)
+) ENGINE=InnoDB;
+
+-- Crews: the officers in each unit (see crew.go). An officer is on at most
+-- one unit per server; the unit must belong to that server.
+CREATE TABLE IF NOT EXISTS unit_crew (
+  server_id INT NOT NULL,
+  user_id   INT NOT NULL,
+  unit_id   INT NOT NULL,
+  joined_at DATETIME NOT NULL,             -- UTC
+  PRIMARY KEY (server_id, user_id),
+  KEY idx_unit_crew_unit (unit_id, server_id),
+  CONSTRAINT fk_unit_crew_unit FOREIGN KEY (unit_id, server_id) REFERENCES units(id, server_id),
+  CONSTRAINT fk_unit_crew_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;

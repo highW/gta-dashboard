@@ -1,5 +1,6 @@
 import type { CallStatus, DispatchCall, UnitStatus } from "../../services/dispatch";
 
+
 // Pure helpers for the dispatch page: no React, no network, so they are
 // unit tested (dispatchLogic.test.ts).
 
@@ -149,4 +150,87 @@ export function parseSSE(buffer: string): ParsedSSE {
 export function reconnectDelay(attempt: number, random: () => number = Math.random): number {
   const base = Math.min(30_000, 1000 * 2 ** Math.max(0, attempt));
   return Math.round(base * (0.75 + random() * 0.5));
+}
+
+export type OfficerAction =
+  | "available"
+  | "busy"
+  | "en_route"
+  | "on_scene"
+  | "clear"
+  | "backup"
+  | "backup_urgent"
+  | "supervisor"
+  | "sign_off";
+
+/**
+ * The buttons an officer gets for their own unit. Mirrors server/crew.go:
+ * off a call, available / busy and signing off; on a call, moving forward
+ * only (en route, then on scene), clearing, and the requests. Signing off
+ * mid-call is only offered when someone else stays on the unit.
+ */
+export function officerActions(unitStatus: UnitStatus, onCall: boolean, crewSize: number): OfficerAction[] {
+  if (!onCall) {
+    const out: OfficerAction[] = [];
+    if (unitStatus !== "available") out.push("available");
+    if (unitStatus !== "busy") out.push("busy");
+    out.push("sign_off");
+    return out;
+  }
+  const out: OfficerAction[] = [];
+  if (unitStatus === "dispatched") out.push("en_route", "on_scene");
+  if (unitStatus === "en_route") out.push("on_scene");
+  out.push("backup", "backup_urgent", "supervisor", "clear");
+  if (crewSize > 1) out.push("sign_off");
+  return out;
+}
+
+/** Clearing is final for the call when this is the only unit on it. */
+export function clearingClosesCall(call: DispatchCall): boolean {
+  return call.units.length <= 1;
+}
+
+/** Text for a request badge, most serious first; null when none is open. */
+export function requestBadges(call: DispatchCall): { text: string; urgent: boolean }[] {
+  const out: { text: string; urgent: boolean }[] = [];
+  if (call.backupRequest) {
+    out.push(
+      call.backupRequest.urgent
+        ? { text: "OFFICER NEEDS ASSISTANCE", urgent: true }
+        : { text: "Backup requested", urgent: false }
+    );
+  }
+  if (call.supervisorRequest) out.push({ text: "Supervisor requested", urgent: false });
+  return out;
+}
+
+// ---------------------------------------------------------------------
+// The dispatch map
+// ---------------------------------------------------------------------
+
+/**
+ * The part of the game world the map shows, in game coordinates (x east,
+ * y north). Fitted to the simulator's city; for a real game server, set
+ * these to the area your server plays in.
+ */
+export const MAP_BOUNDS = { minX: -2000, maxX: 2000, minY: -1800, maxY: 1900 };
+export const MAP_WIDTH = MAP_BOUNDS.maxX - MAP_BOUNDS.minX;
+export const MAP_HEIGHT = MAP_BOUNDS.maxY - MAP_BOUNDS.minY;
+
+/**
+ * Game coordinates → map (SVG) coordinates: x grows right, and y is
+ * flipped, because north is up on a map but SVG counts down. A point
+ * outside the bounds is pulled to the edge and marked, so a call is never
+ * lost off the map.
+ */
+export function toMap(x: number, y: number): { mx: number; my: number; outside: boolean } {
+  const cx = Math.min(MAP_BOUNDS.maxX, Math.max(MAP_BOUNDS.minX, x));
+  const cy = Math.min(MAP_BOUNDS.maxY, Math.max(MAP_BOUNDS.minY, y));
+  return { mx: cx - MAP_BOUNDS.minX, my: MAP_BOUNDS.maxY - cy, outside: cx !== x || cy !== y };
+}
+
+/** Calls that can be placed: those with all three coordinates. */
+export function hasPosition(call: DispatchCall): boolean {
+  const { x, y } = call.location;
+  return typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y);
 }

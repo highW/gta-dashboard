@@ -104,8 +104,9 @@ func unitState(t *testing.T, id int64) (status string, callID *int64) {
 //     not over; a unit off a call is available / busy / off_duty;
 //   - a call that is dispatched / en_route / on_scene has at least one unit;
 //     a pending or finished call has none;
-//   - units on an en_route / on_scene call share its status... or were
-//     assigned after it moved (dispatched);
+//   - a live call's status is exactly its furthest unit's;
+//   - a unit with officers signed on isn't off duty; crews have at most 4;
+//   - finished calls have no open backup / supervisor requests;
 //   - closed calls have a disposition and closed_at; cancelled ones closed_at.
 func checkDispatchInvariants(t *testing.T) {
 	t.Helper()
@@ -120,9 +121,16 @@ func checkDispatchInvariants(t *testing.T) {
 		"active call with no units": `SELECT COUNT(*) FROM calls c
 			WHERE c.status IN ('dispatched','en_route','on_scene')
 			AND NOT EXISTS (SELECT 1 FROM units u WHERE u.current_call_id = c.id)`,
-		"unit ahead of its call": `SELECT COUNT(*) FROM units u JOIN calls c ON c.id = u.current_call_id
-			WHERE (c.status = 'dispatched' AND u.status <> 'dispatched')
-			   OR (c.status = 'en_route' AND u.status NOT IN ('dispatched','en_route'))`,
+		// A live call's status is exactly its furthest unit's.
+		"call status isn't its furthest unit's": `SELECT COUNT(*) FROM calls c
+			WHERE c.status IN ('dispatched','en_route','on_scene')
+			AND FIELD(c.status, 'dispatched', 'en_route', 'on_scene') <>
+			    (SELECT MAX(FIELD(u.status, 'dispatched', 'en_route', 'on_scene')) FROM units u WHERE u.current_call_id = c.id)`,
+		"unit with a crew is off duty": `SELECT COUNT(*) FROM units u
+			WHERE u.status = 'off_duty' AND EXISTS (SELECT 1 FROM unit_crew c WHERE c.unit_id = u.id)`,
+		"crew bigger than allowed": `SELECT COUNT(*) FROM (SELECT unit_id FROM unit_crew GROUP BY unit_id HAVING COUNT(*) > 4) x`,
+		"request open on a finished call": `SELECT COUNT(*) FROM calls
+			WHERE status IN ('closed','cancelled') AND (backup_requested_at IS NOT NULL OR supervisor_requested_at IS NOT NULL)`,
 		"unit on another server's call": `SELECT COUNT(*) FROM units u JOIN calls c ON c.id = u.current_call_id
 			WHERE c.server_id <> u.server_id`,
 		"closed call without disposition or time": `SELECT COUNT(*) FROM calls

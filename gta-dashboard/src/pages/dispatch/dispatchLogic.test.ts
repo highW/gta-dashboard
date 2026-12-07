@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAP_BOUNDS,
+  MAP_HEIGHT,
+  MAP_WIDTH,
+  clearingClosesCall,
+  hasPosition,
+  toMap,
   isFinal,
+  officerActions,
+  requestBadges,
   label,
   newCallIds,
   nextStatuses,
@@ -26,6 +34,8 @@ function call(id: number, priority: number, status: CallStatus = "pending", clos
     updatedAt: "",
     version: 1,
     units: [],
+    backupRequest: null,
+    supervisorRequest: null,
   };
 }
 
@@ -152,5 +162,54 @@ describe("labels", () => {
     expect(place({ street: "Dale Mabry Hwy", area: "South Tampa" })).toBe("Dale Mabry Hwy, South Tampa");
     expect(place({ area: "Ybor City" })).toBe("Ybor City");
     expect(place({})).toBe("Location unknown");
+  });
+});
+
+describe("officerActions", () => {
+  it("off a call: available/busy and sign off", () => {
+    expect(officerActions("available", false, 1)).toEqual(["busy", "sign_off"]);
+    expect(officerActions("busy", false, 2)).toEqual(["available", "sign_off"]);
+  });
+  it("on a call: forward only, requests, clear", () => {
+    expect(officerActions("dispatched", true, 1)).toEqual(["en_route", "on_scene", "backup", "backup_urgent", "supervisor", "clear"]);
+    expect(officerActions("en_route", true, 1)).toEqual(["on_scene", "backup", "backup_urgent", "supervisor", "clear"]);
+    expect(officerActions("on_scene", true, 1)).not.toContain("en_route");
+  });
+  it("can't leave the unit mid-call unless someone stays", () => {
+    expect(officerActions("on_scene", true, 1)).not.toContain("sign_off");
+    expect(officerActions("on_scene", true, 2)).toContain("sign_off");
+  });
+});
+
+describe("requests", () => {
+  it("shows urgent backup first and loudest", () => {
+    const c = { ...call(1, 1), backupRequest: { at: "", by: "a", urgent: true }, supervisorRequest: { at: "", by: "a" } };
+    expect(requestBadges(c)).toEqual([
+      { text: "OFFICER NEEDS ASSISTANCE", urgent: true },
+      { text: "Supervisor requested", urgent: false },
+    ]);
+    expect(requestBadges(call(2, 2))).toEqual([]);
+  });
+  it("clearing closes the call only for the last unit", () => {
+    const one = { ...call(1, 1, "on_scene"), units: [{ id: 1, callsign: "A", status: "on_scene" as const, crew: [] }] };
+    expect(clearingClosesCall(one)).toBe(true);
+    expect(clearingClosesCall({ ...one, units: [...one.units, { ...one.units[0], id: 2 }] })).toBe(false);
+  });
+});
+
+describe("map placement", () => {
+  it("puts the north-west corner at the top left and flips y", () => {
+    expect(toMap(MAP_BOUNDS.minX, MAP_BOUNDS.maxY)).toEqual({ mx: 0, my: 0, outside: false });
+    expect(toMap(MAP_BOUNDS.maxX, MAP_BOUNDS.minY)).toEqual({ mx: MAP_WIDTH, my: MAP_HEIGHT, outside: false });
+    // further north = higher on the map (smaller my)
+    expect(toMap(0, 500).my).toBeLessThan(toMap(0, -500).my);
+  });
+  it("keeps far-away calls on the edge, marked", () => {
+    expect(toMap(99999, 0)).toEqual({ mx: MAP_WIDTH, my: MAP_BOUNDS.maxY, outside: true });
+    expect(toMap(0, -99999)).toEqual({ mx: -MAP_BOUNDS.minX, my: MAP_HEIGHT, outside: true });
+  });
+  it("places only calls with coordinates", () => {
+    expect(hasPosition({ ...call(1, 1), location: { x: 1, y: 2, z: 3 } })).toBe(true);
+    expect(hasPosition({ ...call(1, 1), location: { street: "Bayshore Blvd" } })).toBe(false);
   });
 });
