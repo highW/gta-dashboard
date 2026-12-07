@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -463,8 +464,16 @@ func inTx(w http.ResponseWriter, fn func(tx *sql.Tx) (handled bool, err error)) 
 	}
 }
 
+// Transactions read committed data: once one holds the call's lock, every
+// read sees what the transaction that held the lock before it wrote. Under
+// MySQL's default (repeatable read) a plain SELECT keeps returning the
+// snapshot taken at the transaction's first read, so a transaction that
+// read something, then waited for the call's lock, would decide from units
+// as they were before it waited. (Found by TestOfficer_ConcurrentShift: a
+// call left showing a status that wasn't its furthest unit's.) The locks
+// do the protecting; reads only need to be current.
 func runTx(fn func(tx *sql.Tx) (bool, error)) (handled bool, err error) {
-	tx, err := db.Begin()
+	tx, err := db.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return false, err
 	}

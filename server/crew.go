@@ -529,9 +529,16 @@ func meUnitStatusHandler(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return false, err
 		}
+		known := map[string]bool{unitAvailable: true, unitBusy: true, callEnRoute: true, callOnScene: true}
+		if !known[body.Status] {
+			return false, refuse(http.StatusBadRequest, "status must be available, busy, en_route or on_scene (sign off to go off duty)")
+		}
+		// A known status that doesn't fit the unit's situation right now
+		// (often: dispatch just moved the unit) is a conflict, not a bad
+		// request: the officer's screen is out of date.
 		if c == nil {
 			if body.Status != unitAvailable && body.Status != unitBusy {
-				return false, refuse(http.StatusBadRequest, "Off a call your unit can be available or busy (sign off to go off duty)")
+				return false, refuse(http.StatusConflict, "Your unit isn't on a call: it can be available or busy")
 			}
 			_, err = tx.Exec(`UPDATE units SET status = ?, updated_at = UTC_TIMESTAMP() WHERE id = ? AND server_id = ?`,
 				body.Status, unitID, serverID)
@@ -539,7 +546,7 @@ func meUnitStatusHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		callID = c.ID
 		if body.Status != callEnRoute && body.Status != callOnScene {
-			return false, refuse(http.StatusBadRequest, "On a call your unit can go en_route or on_scene; to leave the call, clear from it")
+			return false, refuse(http.StatusConflict, "Your unit is on a call: it can go en route or on scene; to leave the call, clear from it")
 		}
 		if unitRank[body.Status] < unitRank[status] {
 			return false, refuse(http.StatusConflict, "Unit %s is already %s", callsign, words(status))

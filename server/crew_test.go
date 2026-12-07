@@ -299,7 +299,7 @@ func TestOfficer_WorkingACall(t *testing.T) {
 
 	// Off a call: available and busy only.
 	mustCode(t, rodriguez.setStatus(t, "busy"), http.StatusOK, "busy")
-	mustCode(t, rodriguez.setStatus(t, "en_route"), http.StatusBadRequest, "en route without a call")
+	mustCode(t, rodriguez.setStatus(t, "en_route"), http.StatusConflict, "en route without a call")
 	mustCode(t, rodriguez.setStatus(t, "off_duty"), http.StatusBadRequest, "off duty is signing off")
 	mustCode(t, rodriguez.setStatus(t, "available"), http.StatusOK, "available")
 
@@ -315,7 +315,7 @@ func TestOfficer_WorkingACall(t *testing.T) {
 	if s := callStatus(t, c.ID); s != "en_route" {
 		t.Errorf("call should follow its furthest unit (en route), is %s", s)
 	}
-	mustCode(t, rodriguez.setStatus(t, "busy"), http.StatusBadRequest, "busy while on a call")
+	mustCode(t, rodriguez.setStatus(t, "busy"), http.StatusConflict, "busy while on a call")
 
 	// Chen hears it and responds on his own.
 	mustCode(t, chen.respond(t, c.ID), http.StatusOK, "Chen responds")
@@ -562,70 +562,106 @@ func TestOfficer_StaysInOwnLane(t *testing.T) {
 
 // Officers and dispatchers all working at once: no server errors, and the
 // data stays consistent (including: a call's status is its furthest unit's).
+//
+// The officers act like real ones: each looks at its own unit first and
+// picks something that makes sense (respond when free; move on, ask for
+// help or clear when on a call), so most of the work is real changes that
+// race each other, not requests refused for being nonsense. A dispatcher
+// keeps new calls coming and pulls units off calls at the same time.
 func TestOfficer_ConcurrentShift(t *testing.T) {
 	setupTestDB(t)
 	var officers []testOfficer
-	var calls []int64
 	for i := range 6 {
 		o := newOfficer(t, fmt.Sprintf("Unit%d", i), "police", defaultServerID)
 		mustCode(t, o.signOn(t, offDutyUnit(t, fmt.Sprintf("C-%d", i))), http.StatusOK, "sign on")
 		officers = append(officers, o)
+	}
+	var callsMu sync.Mutex
+	var calls []int64
+	for range 6 {
 		calls = append(calls, newCallOn(t, defaultServerID, nil).ID)
+	}
+	pickCall := func(rnd *rand.Rand) int64 {
+		callsMu.Lock()
+		defer callsMu.Unlock()
+		return calls[rnd.IntN(len(calls))]
 	}
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	codes := map[int]int{}
+	record := func(who string, w *httptest.ResponseRecorder) {
+		mu.Lock()
+		codes[w.Code]++
+		mu.Unlock()
+		if w.Code >= 500 {
+			t.Errorf("%s: server error %d %s", who, w.Code, w.Body.String())
+		}
+	}
 	for i, o := range officers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			rnd := rand.New(rand.NewPCG(uint64(i), 7))
 			for range 30 {
-				var w *httptest.ResponseRecorder
-				switch rnd.IntN(7) {
-				case 0, 1:
-					w = o.respond(t, calls[rnd.IntN(len(calls))])
-				case 2:
-					w = o.setStatus(t, "en_route")
-				case 3:
-					w = o.setStatus(t, "on_scene")
-				case 4:
-					w = o.request(t, []string{"backup", "backup_urgent", "supervisor"}[rnd.IntN(3)])
-				case 5:
-					w = o.clear(t, "")
-				default:
-					w = o.clear(t, "no_action")
+				mine := o.myUnit(t)
+				if mine.Unit == nil {
+					t.Errorf("%s lost their unit", o.name)
+					return
 				}
-				mu.Lock()
-				codes[w.Code]++
-				mu.Unlock()
-				if w.Code >= 500 {
-					t.Errorf("server error: %d %s", w.Code, w.Body.String())
+				switch {
+				case mine.Call == nil:
+					record(o.name, o.respond(t, pickCall(rnd)))
+				case mine.Unit.Status == "dispatched":
+					record(o.name, o.setStatus(t, "en_route"))
+				case mine.Unit.Status == "en_route":
+					record(o.name, o.setStatus(t, "on_scene"))
+				default: // on scene
+					switch rnd.IntN(4) {
+					case 0:
+						record(o.name, o.request(t, []string{"backup", "backup_urgent", "supervisor"}[rnd.IntN(3)]))
+					default:
+						record(o.name, o.clear(t, "report_taken"))
+					}
 				}
 			}
 		}()
 	}
-	// A dispatcher pulling units off calls at the same time.
+	// The dispatcher: new calls keep coming in, and units get pulled off.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		rnd := rand.New(rand.NewPCG(99, 7))
-		for range 40 {
-			c := calls[rnd.IntN(len(calls))]
+		for i := range 40 {
+			if i%4 == 0 {
+				w := do(t, callsHandler, "POST", "/api/calls", map[string]any{"nature": "robbery", "summary": "stress"}, dispatcherKey, defaultServerID)
+				record("dispatcher", w)
+				var c dispatchCall
+				if json.Unmarshal(w.Body.Bytes(), &c) == nil && c.ID != 0 {
+					callsMu.Lock()
+					calls = append(calls, c.ID)
+					callsMu.Unlock()
+				}
+				continue
+			}
+			c := pickCall(rnd)
 			var u int64
 			db.QueryRow(`SELECT id FROM units WHERE current_call_id = ? LIMIT 1`, c).Scan(&u)
 			if u != 0 {
-				if w := unassign(t, c, u); w.Code >= 500 {
-					t.Errorf("dispatcher server error: %d %s", w.Code, w.Body.String())
-				}
+				record("dispatcher", unassign(t, c, u))
 			}
 		}
 	}()
 	wg.Wait()
-	if codes[http.StatusOK] < 40 {
+	t.Logf("answers: %v", codes)
+	// The point is racing real changes: well over half of 180 officer
+	// actions are real changes even with heavy contention (measured ~120+;
+	// a floor of 60 leaves wide room for slow CI machines).
+	if codes[http.StatusOK]+codes[http.StatusCreated] < 60 {
 		t.Errorf("too few successful actions to mean anything: %v", codes)
 	}
-	t.Logf("answers: %v", codes)
+	if codes[http.StatusBadRequest] > 0 {
+		t.Errorf("officers only send sensible requests here, yet %d were refused as invalid", codes[http.StatusBadRequest])
+	}
 	checkDispatchInvariants(t)
 }
